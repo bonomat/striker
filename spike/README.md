@@ -23,7 +23,7 @@ allocated so parallel suites never share wallets:
 | 80–99 | renewal + L1 exit (§13 9, 11) | `renew.ts`, `40-renew*.test.ts` |
 | 100–109 | asset claims vs arkd (§14) | `asset-claims.ts`, `50-asset-claims.test.ts` |
 | 110–119 | Striker fills an Intents deposit (covenants only) | `intents.ts`, `60-intents.test.ts`, `vectors/asset-swap-directed*.json` |
-| 120–129 | Ark Labs' Intents client ⇄ Striker over Nostr, end to end | `solver.ts`, `intents-client/`, `70-intents-rfq.test.ts` |
+| 120–129 | Ark Labs' Intents client ⇄ Striker over Nostr, end to end (122/123/121 emulator, 124/125 nonce-v2) | `solver.ts`, `intents-client/`, `70-intents-rfq.test.ts` |
 
 ## Findings
 
@@ -37,7 +37,7 @@ allocated so parallel suites never share wallets:
 - The client side is Ark Labs' directed asset swap (`asset-swap-directed.ark` and
   `asset-swap-directed-nonce.ark` in `@arkade-os/swap@0.1.22`, what their asset RFQ funds).
   `intents.ts` rebuilds both with our SDK; `vectors/asset-swap-directed*.json` pin them byte for
-  byte (script, all three leaves, address) to the package's own `offerVtxoScript`. Regenerate with
+  byte (script, all three leaves, address) to the package's own `offerVtxoScript`; nonce-v2 too. Regenerate with
   `intents-client/gen-vectors.mjs` (that package pins SDK 0.5.20, so it is not in this workspace).
 - Real deposits have three leaves: `fulfill`, `cancel`, and an `exit` leaf (`[user]` after CSV)
   that `createOffer` always adds with arkd's `unilateralExitDelay`. Leave it out and the address
@@ -82,9 +82,55 @@ The relay is stock strfry 1.0.4 in Docker (the test starts it if nothing listens
   drops requests older than 30 s. Found because a rerun filled a deposit under a stale request's id.
 - The `dockurr/strfry` image ships a pubkey-whitelist write policy; the test removes it.
 - Not covered: solver card publication (kind 38859) and registry listing, open RFQ bids
-  (kind 24860), the `wantBtc` direction (client sells USD), `asset-swap-directed-nonce-v2` (needs
-  an arkd that co-signs Arkade Script), batching several deposits against one maker, more than one
-  maker, and a deposit funded after `valid_until` (Striker refuses to fill; not exercised).
+  (kind 24860), the `wantBtc` direction (client sells USD), batching several deposits against one
+  maker, more than one maker, and a deposit funded after `valid_until` (Striker refuses to fill;
+  not exercised).
+
+### nonce-v2: arkd co-signs, no emulator (2026-12-08)
+
+- `asset-swap-directed-nonce-v2` is the nonce covenant with `fulfill` = `[taker, server⊕script]`:
+  arkd's own key, tweaked by the script, instead of server + a separate emulator. arkd ≥ 0.9.27
+  runs Arkade Script in its signer (arkd #127, released 2026-11-30); the pinned arkade-regtest
+  still ships v0.9.25, so `.env.regtest` overrides the arkd, signer and wallet images.
+- **It is the version real wallets ask for.** Their client lists nonce-v2 first whenever the
+  co-signer is arkd's own key, which is its default. The mutinynet wallet deliberately leaves the
+  emulator override unset there; only Ark Labs' own e2e pins the separate emulator.
+- **A nonce-v2 deposit cannot share a tx with an emulator-signed input, by either route.** Through
+  the emulator: it demands arkd's tweaked-key signature up front (`checkpoint 0: missing signature
+  for <server⊕script>`). Straight to arkd: arkd has no emulator signature for the other input. So a
+  Striker maker serving nonce-v2 needs an arkd-cosigned offer: `offerTree(…, 'arkd')`, Fill leaves
+  `[server, server⊕script]`. arkd checks every leaf of a spent tree and only recognises its tweaked
+  key next to its plain key; with the tweaked key alone it refuses the tree
+  (`invalid forfeit closure, signer pubkey not found`).
+- **arkd enforces both covenants itself.** Underpaying the client fails `input 0` at the amount
+  `VERIFY` (position 79: the nonce push moves it from 45), underpaying the maker fails `input 1`,
+  and a fill without Striker's signature is missing the taker signature. The fill is one `submitTx`,
+  finalized on submit, ~50–110 ms, no emulator hop.
+- End to end (`70-intents-rfq.test.ts`), their client on its defaults quotes nonce-v2 from Striker,
+  funds, and Striker settles it with arkd alone. Striker serves the versions its maker's offer can
+  settle with: nonce-v2 for an arkd-cosigned offer, nonce/directed for an emulator-cosigned one.
+
+### How their wallet finds solvers (mutinynet.arkade.money, 2026-12-08)
+
+Read from the production bundle (`/assets/index-DlQ6lrGj.js`):
+
+1. **Registry index**, hardcoded per network:
+   `https://arkade-os.github.io/solver-registry/<network>.json` (the regtest build reads
+   `http://localhost:3002/solver-registry/regtest.json`). It lists solvers as full cards or
+   pointers (name, `discovery_pubkey`, Nostr relays). Mainnet lists none; mutinynet lists one,
+   `ln-solver-mutinynet`, on `wss://nostr.arkade.sh`.
+2. **Live card over Nostr** for each listed solver: kind 38859 from its relays. The wallet keeps
+   it only if `name` and `discovery_pubkey` match the listing, the card's own signature verifies,
+   and it is at most 2 h old. Markets come from the card, so a listed solver changes its markets
+   without a registry PR.
+3. **Cards the user adds**: settings has a "Solver card" screen ("Paste or edit the card provided
+   by your solver"), stored in `localStorage.solverCards` and backed up to the user's Nostr. The
+   build also ships one built-in card (`beta-solver`, mainnet Arkade BTC ↔ Lightning).
+4. **Open RFQ bids** (kind 24860, "Waiting for solver offers…") for indicative prices, then a
+   directed RFQ for the binding quote.
+
+So Striker reaches their users three ways: a registry PR (listed for everyone), a card users
+paste (no gatekeeper), or the user's own build.
 
 - arkd rejects block-based CSV exit leaves (`INVALID_VTXO_SCRIPT: CSV block type not allowed`).
   Exit leaves must use seconds (multiple of 512).
@@ -279,6 +325,13 @@ finalize}.go` — but `SubmitTx` still submits-and-finalizes in one call, `Submi
 the signed proof without registering it, and `SubmitFinalization` still signs forfeits without
 re-running the script).
 
+- **Update 2026-12-08, arkd v0.9.27: arkd now re-runs the Arkade script itself**, on offchain
+  `submitTx` and on intent registration (its signer embeds the emulator, arkd #127). Both late
+  submissions below that worked on v0.9.25 are now refused by arkd: held `[server, emulator, user]`
+  signatures 2 s after expiry (`input 0: … OP_NOT … false stack entry`) and a held on-chain-signed
+  intent proof (`INVALID_INTENT_PROOF … OP_VERIFY failed`). `30-emulator-late` now asserts the
+  refusals. The `OP_PUSHEXPIRY` + intent gate is still worth keeping against an older arkd or one
+  that drops the re-run. The analysis below describes v0.9.25.
 - **`OP_CHECKTIME` uses the emulator host's wall clock**, read once per input when the
   engine is built (`time.Now().Unix()`; the opcode pushes `timestamp <= now`). It is checked
   only when the emulator signs. arkd's clock plays
