@@ -6,20 +6,27 @@
 //   client funds the deposit (funding is acceptance; there is no accept message)
 //   Striker sees the deposit ─▶ one Arkade tx: deposit (fulfill) + maker offer (Fill) ─▶ client paid
 //
-// Serves `arkade:BTC->arkade:<usd>` (client pays sats, receives the maker's USD), both amount sides.
+// Serves `arkade:BTC->arkade:<usd>` (client pays sats, receives the maker's USD), both amount sides,
+// on the contract versions the maker's offer can settle with (`CONTRACT_VERSIONS`).
 // Striker fronts nothing: the maker's offer covenant pays the client, the client's deposit pays the
 // maker, and the spread between them is Striker's fee. Spike scope: one maker, one quote, serial fills.
 import { SimplePool } from 'nostr-tools/pool';
 import { finalizeEvent, getPublicKey, verifyEvent, type Event } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
-import { SingleKey } from '@arkade-os/sdk';
-import { coinAt, coinsAt, hex, submitBuilt, unhex, type Chain } from './harness.js';
-import { buildTx, covenantInput, makerLeg, minReceived, SELL_USD, usdOf, type Coin, type Offer, type Quote, type TxOutput } from './offer.js';
+import { attachPrevArkTxs, SingleKey as Key } from '@arkade-os/sdk';
+import { coinAt, coinsAt, hex, submitBuilt, submitToArkd, unhex, type Chain } from './harness.js';
+import { buildTx, covenantInput, makerLeg, minReceived, SELL_USD, usdOf, type Coin, type Cosigner, type Offer, type Quote, type TxOutput } from './offer.js';
 import { DIRECTED_LEAF, directedSwapTree, rfqNonce } from './intents.js';
 
 export const RFQ_DIRECTED_KIND = 24859;
-/** Served versions in Striker's preference order; the client's own list order decides (§4.1). */
-export const CONTRACT_VERSIONS = ['asset-swap-directed-nonce', 'asset-swap-directed'] as const;
+/** Versions Striker can fill, by who co-signs the maker's offer. A deposit and an offer must share a
+ * co-signer to settle in one tx: arkd's own key (nonce-v2, arkd ≥ 0.9.27) or the separate emulator.
+ * Among these, the client's own list order decides (§4.1). */
+export const CONTRACT_VERSIONS: Record<Cosigner, readonly string[]> = {
+  arkd: ['asset-swap-directed-nonce-v2'],
+  emulator: ['asset-swap-directed-nonce', 'asset-swap-directed'],
+};
+const NONCE_VERSIONS = new Set(['asset-swap-directed-nonce', 'asset-swap-directed-nonce-v2']);
 /** Requests older than this are replays: strfry hands stored ephemeral events to new subscribers. */
 const MAX_REQUEST_AGE_S = 30;
 
@@ -57,7 +64,8 @@ const DECIMAL = /^(0|[1-9][0-9]*)$/;
 export function startSolver(o: SolverOptions) {
   const { chain, book } = o;
   const pub = getPublicKey(o.secret);
-  const taker = SingleKey.fromPrivateKey(o.secret);
+  const taker = Key.fromPrivateKey(o.secret);
+  const served = CONTRACT_VERSIONS[book.offer.cosigner];
   const usd = book.offer.usd;
   const pair = `arkade:BTC->arkade:${usd}`;
   const carrier = chain.dust;
@@ -99,13 +107,14 @@ export function startSolver(o: SolverOptions) {
     }
     if (r.pair !== pair) return refuse(client, rfqId, 'unsupported_pair');
     const versions: unknown = r.contract_versions;
-    const version = Array.isArray(versions) ? versions.find(v => (CONTRACT_VERSIONS as readonly string[]).includes(v)) : undefined;
+    const version: string | undefined = Array.isArray(versions) ? versions.find(v => served.includes(v)) : undefined;
     if (!version) return refuse(client, rfqId, 'unsupported_payload', { error_code: 'contract_version_unsupported' });
     const p = r.profile ?? {};
     if (!/^5120[0-9a-f]{64}$/.test(p.maker_pk_script ?? '') || !/^[0-9a-f]{64}$/.test(p.maker_public_key ?? ''))
       return refuse(client, rfqId, 'unsupported_payload');
-    // The emulator key moves the address; only fill against the emulator we trust.
-    if (p.emulator_pubkey !== undefined && String(p.emulator_pubkey).slice(-64) !== hex(chain.emulatorKey))
+    // The emulator key moves the address; only fill against the emulator we trust. nonce-v2 has
+    // no emulator key (the solver ignores the field, §7.2.1).
+    if (version !== 'asset-swap-directed-nonce-v2' && p.emulator_pubkey !== undefined && String(p.emulator_pubkey).slice(-64) !== hex(chain.emulatorKey))
       return refuse(client, rfqId, 'unsupported_payload', { detail: 'unknown emulator' });
     if ((r.amount_side !== 'from' && r.amount_side !== 'to') || !DECIMAL.test(r.amount ?? ''))
       return refuse(client, rfqId, 'unsupported_payload', { error_code: 'invalid_amount' });
@@ -119,7 +128,8 @@ export function startSolver(o: SolverOptions) {
     const payTo = unhex(p.maker_pk_script);
     const deposit = directedSwapTree({ receiver: payTo.slice(2), user: unhex(p.maker_public_key), taker: unhex(pub),
       server: chain.server, emulator: chain.emulatorKey, assetId: usd, wantAmount: priced.want,
-      exitDelay: BigInt(chain.info.unilateralExitDelay), ...(version === 'asset-swap-directed-nonce' && { nonce: rfqNonce(rfqId) }) });
+      exitDelay: BigInt(chain.info.unilateralExitDelay), ...(NONCE_VERSIONS.has(version) && { nonce: rfqNonce(rfqId) }),
+      operatorSigns: version === 'asset-swap-directed-nonce-v2' });
     const address = deposit.tree.address('tark', chain.server).encode();
     // Without a nonce, identical terms derive an identical address, and a deposit could not be told
     // apart from another live quote's. Refuse rather than guess which request it belongs to.
@@ -163,7 +173,12 @@ export function startSolver(o: SolverOptions) {
     if (s.fee > 0n) outs.push({ script: o.feeTo, amount: s.fee });
     const t0 = performance.now();
     const built = await buildTx(chain, [{ ...covenantInput(depositCoin, s.deposit.tree, s.deposit.script, [], DIRECTED_LEAF.fulfill), signer: taker }, leg.input], outs);
-    const { txid } = await submitBuilt(chain, built);
+    // arkd-cosigned: one submitTx straight to arkd. Emulator-cosigned: through the emulator.
+    let txid: string;
+    if (book.offer.cosigner === 'arkd') {
+      await attachPrevArkTxs(built.arkTx, built.prevTxids, chain.indexer);
+      ({ txid } = await submitToArkd(chain, built.arkTx, built.checkpoints));
+    } else ({ txid } = await submitBuilt(chain, built));
     s.fillMs = performance.now() - t0;
     book.coin = await coinAt(chain, book.offer.tree, txid);
     Object.assign(s, { state: 'settled', fillTxid: txid, updatedAt: nowS() });

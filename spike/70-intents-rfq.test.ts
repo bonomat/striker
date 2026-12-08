@@ -3,9 +3,13 @@
 //
 //   1. client (spike/intents-client: @arkade-os/swap@0.1.22, sdk 0.5.20, separate process)
 //      ──rfq_request──▶ strfry ──▶ Striker (spike/solver.ts)
-//   2. Striker prices from the maker's signed quote, answers rfq_quote (asset-swap-directed, taker = Striker)
+//   2. Striker prices from the maker's signed quote, answers rfq_quote (taker = Striker)
 //   3. client verifies the address against its own derivation and funds it
 //   4. Striker sees the deposit and settles one Arkade tx: deposit + maker offer → client, maker, fee
+//
+// Twice: with the client pinned to the separate emulator (asset-swap-directed-nonce, as Ark Labs'
+// own e2e runs it), and on the client's defaults (asset-swap-directed-nonce-v2, arkd co-signs, as
+// the mutinynet wallet runs it). The second needs arkd ≥ 0.9.27 and an arkd-cosigned maker offer.
 //
 // Needs the regtest stack (`npm run regtest -- start`) and a Nostr relay at STRIKER_RELAY
 // (default ws://127.0.0.1:7777). With no relay there, the test starts strfry in Docker.
@@ -21,7 +25,7 @@ import {
   ARK_URL, EMULATOR_URL, ESPLORA_URL, coinAt, coinsAt, connect, disposeWallets, hex, publicKey, refillFaucet, regtest, secret,
   waitFor, walletCoins, type Chain,
 } from './harness.js';
-import { SELL_USD, demoUsd, ensureFunded, minReceived, offerTree, signQuote, sweepOffer, usdOf, type Quote } from './offer.js';
+import { SELL_USD, demoUsd, ensureFunded, minReceived, offerTree, signQuote, sweepOffer, usdOf, type Cosigner, type Quote } from './offer.js';
 import { startSolver } from './solver.js';
 
 const USD = 100_000_000n;
@@ -90,55 +94,45 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
   const strikerWallet = await ensureFunded(chain, 122, 0);   // Striker's fee address
 
   for (const id of (await walletCoins(chain, maker)).flatMap(c => (c.assets ?? []).map(a => a.assetId)))
-    await sweepOffer(chain, offerTree(chain, maker.publicKey, 0n, id), maker);
-  await ensureFunded(chain, 120, 300_000);
+    for (const cosigner of ['emulator', 'arkd'] as const) await sweepOffer(chain, offerTree(chain, maker.publicKey, 0n, id, 1536n, cosigner), maker);
+  await ensureFunded(chain, 120, 400_000);
   const usd = await demoUsd(chain, maker);
-
-  // The maker rests 100 000 sats + 1 000 USD at 100 000 USD/BTC and hands Striker a signed quote.
-  const offer = offerTree(chain, maker.publicKey, 0n, usd);
-  const offerCoin = await coinAt(chain, offer.tree, await maker.wallet.send({ address: offer.address, amount: 100_000, assets: [{ assetId: usd, amount: 1_000n * USD }] }));
   const quote: Quote = { side: SELL_USD, rateNum: 1n, rateDen: 100_000n, floor: 0n, minFill: 1n * USD, expiry: now() + 3_600n };
-  const signed = signQuote(offer, quote, secret(120));
-  t.after(() => sweepOffer(chain, offer, maker).catch(() => undefined));
+  const want = 50n * USD, pay = minReceived(quote, want), fee = 500n, carrier = chain.dust;
 
   let tamper: ((q: Record<string, any>) => Record<string, any>) | undefined;
   const lines: string[] = [];
-  const solver = startSolver({
-    chain, relays: [RELAY], secret: secret(122), feeSats: 500n, feeTo: strikerWallet.pkScript,
-    book: { offer, coin: offerCoin, quote, ...signed },
-    tamper: q => (tamper ? tamper(q) : q), log: l => { lines.push(l); if (process.env.SPIKE_DEBUG) console.error(`striker: ${l}`); },
-  });
-  t.after(() => solver.stop());
-  assert.equal(solver.pubkey, hex(publicKey(122)));
-
-  const want = 50n * USD, pay = minReceived(quote, want), fee = 500n, carrier = chain.dust;
-  const clientCfg = (n: number, needSats: number) => ({
+  /** The maker rests 100 000 sats + 1 000 USD at 100 000 USD/BTC; Striker (key `n`) holds its signed quote. */
+  async function market(cosigner: Cosigner, n: number) {
+    const offer = offerTree(chain, maker.publicKey, 0n, usd, 1536n, cosigner);
+    const coin = await coinAt(chain, offer.tree, await maker.wallet.send({ address: offer.address, amount: 100_000, assets: [{ assetId: usd, amount: 1_000n * USD }] }));
+    t.after(() => sweepOffer(chain, offer, maker).catch(() => undefined));
+    const solver = startSolver({
+      chain, relays: [RELAY], secret: secret(n), feeSats: fee, feeTo: strikerWallet.pkScript,
+      book: { offer, coin, quote, ...signQuote(offer, quote, secret(120)) },
+      tamper: q => (tamper ? tamper(q) : q), log: l => { lines.push(`${cosigner}: ${l}`); if (process.env.SPIKE_DEBUG) console.error(`striker: ${l}`); },
+    });
+    t.after(() => solver.stop());
+    assert.equal(solver.pubkey, hex(publicKey(n)));
+    return { offer, start: coin, solver };
+  }
+  const clientCfg = (solverPubkey: string, n: number, needSats: number, pinEmulator: boolean) => ({
     secretHex: hex(secret(n)), arkUrl: ARK_URL, emulatorUrl: EMULATOR_URL, esploraUrl: ESPLORA_URL,
-    relays: [RELAY], solverPubkey: solver.pubkey, wantAsset: usd, amount: want.toString(),
+    relays: [RELAY], solverPubkey, wantAsset: usd, amount: want.toString(),
     maxFromAmount: (pay + fee + carrier).toString(), needSats,
-    // Their e2e does the same: the client defaults to arkd's own key, which this arkd cannot co-sign with.
-    emulatorPubkey: '02' + hex(chain.emulatorKey),
+    // Pinned: their own e2e does this to get emulator-cosigned covenants. Unpinned: the client's
+    // default, arkd's own key, which is what the mutinynet wallet uses (nonce-v2 first).
+    ...(pinEmulator && { emulatorPubkey: '02' + hex(chain.emulatorKey) }),
   });
 
-  await t.test('the client refuses to fund when Striker quotes an address it cannot derive', async () => {
-    // Striker points the client at an address that is not the covenant the client derives.
-    tamper = q => ({ ...q, profile: { offer_address: offer.address, offer_pk_script: hex(offer.tree.pkScript) } });
-    const client = runClient(clientCfg(123, 0));
-    try {
-      const err = await client.next('error');
-      assert.match(`${err.name}: ${err.message}`, /AddressMismatch|QuoteVerificationFailed|lockup_address/);
-      assert.ok(!client.seen.some(e => e.event === 'funded'), 'nothing funded');
-      t.diagnostic(`client refused: ${err.name}: ${err.message.slice(0, 200)}`);
-    } finally { tamper = undefined; client.kill(); }
-  });
-
-  await t.test('quote over Nostr, client funds, Striker settles from the maker in one Arkade tx', async () => {
-    const client = runClient(clientCfg(121, Number(pay + fee + carrier) + 5_000));
+  /** One trade, client key `n`, end to end; asserts every party's outcome. */
+  async function trade(m: Awaited<ReturnType<typeof market>>, n: number, pinEmulator: boolean, version: string) {
+    const client = runClient(clientCfg(m.solver.pubkey, n, Number(pay + fee + carrier) + 5_000, pinEmulator));
     try {
       const ready = await client.next('ready', 60_000);
-      // Reruns reuse key 121. Count plain sats only: the carrier coin holding last run's USD is not spendable sats to the wallet.
+      // Reruns reuse client keys. Count plain sats only: the carrier coin holding last run's USD is not spendable sats to the wallet.
       const have = (await coinsAt(chain, { pkScript: ArkAddress.decode(ready.address).pkScript }))
-        .filter(c => !c.assets?.length).reduce((n, c) => n + BigInt(c.value), 0n);
+        .filter(c => !c.assets?.length).reduce((s, c) => s + BigInt(c.value), 0n);
       const need = pay + fee + carrier + 5_000n;
       if (have < need) {
         refillFaucet(Number(need));
@@ -151,12 +145,12 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
       const settled = await client.next('settled', 120_000);
 
       // 2. Striker's quote, as the client accepted it.
-      assert.equal(q.quote.contract_version, 'asset-swap-directed-nonce', 'the client lists the nonce version first');
-      assert.equal(q.quote.solver_pubkey, solver.pubkey);
+      assert.equal(q.quote.contract_version, version);
+      assert.equal(q.quote.solver_pubkey, m.solver.pubkey);
       assert.equal(q.quote.to_amount, want.toString());
       assert.equal(q.quote.from_amount, (pay + fee + carrier).toString());
       assert.equal(q.address, q.quote.profile.offer_address, 'client derived the same address Striker quoted');
-      const swap = solver.swaps.get(q.rfqId)!;
+      const swap = m.solver.swaps.get(q.rfqId)!;
       assert.equal(swap.address, q.address);
 
       // 4. Settled: Striker's status reports the fill, and its output 0 pays the client's own script.
@@ -167,15 +161,34 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
       assert.equal(usdOf(payout!, usd), want);
 
       // The maker was paid out of the client's deposit; Striker took only the fee.
-      const change = await coinAt(chain, offer.tree, swap.fillTxid);
-      assert.equal(BigInt(change.value), BigInt(offerCoin.value) + pay, 'maker change gains the payment');
+      const change = await coinAt(chain, m.offer.tree, swap.fillTxid);
+      assert.equal(BigInt(change.value), BigInt(m.start.value) + pay, 'maker change gains the payment');
       assert.equal(usdOf(change, usd), 950n * USD, 'maker change keeps the rest of its USD');
       const feeCoin = (await walletCoins(chain, strikerWallet)).find(c => c.txid === swap.fillTxid && c.vout === 2);
       assert.equal(BigInt(feeCoin?.value ?? 0), fee);
 
-      t.diagnostic(`rfq ${q.rfqId.slice(0, 16)}…: quote round trip over Nostr (client-side, incl. operator info + derivation) ${(q.at - requesting.at).toFixed(0)} ms`);
-      t.diagnostic(`deposit ${funded.txid} → fill ${swap.fillTxid}: Striker fill submit ${swap.fillMs!.toFixed(0)} ms; client saw funds ${(settled.at - funded.at).toFixed(0)} ms after funding`);
-      for (const l of lines) t.diagnostic(`striker: ${l}`);
+      t.diagnostic(`${version}: quote round trip over Nostr (client-side, incl. operator info + derivation) ${(q.at - requesting.at).toFixed(0)} ms; Striker fill submit ${swap.fillMs!.toFixed(0)} ms; client saw settled ${(settled.at - funded.at).toFixed(0)} ms after funding`);
     } finally { client.kill(); }
+  }
+
+  const viaEmulator = await market('emulator', 122);
+  await t.test('the client refuses to fund when Striker quotes an address it cannot derive', async () => {
+    // Striker points the client at an address that is not the covenant the client derives.
+    tamper = q => ({ ...q, profile: { offer_address: viaEmulator.offer.address, offer_pk_script: hex(viaEmulator.offer.tree.pkScript) } });
+    const client = runClient(clientCfg(viaEmulator.solver.pubkey, 123, 0, true));
+    try {
+      const err = await client.next('error');
+      assert.match(`${err.name}: ${err.message}`, /AddressMismatch|QuoteVerificationFailed|lockup_address/);
+      assert.ok(!client.seen.some(e => e.event === 'funded'), 'nothing funded');
+      t.diagnostic(`client refused: ${err.name}: ${err.message.slice(0, 200)}`);
+    } finally { tamper = undefined; client.kill(); }
   });
+
+  await t.test('client pinned to the emulator: asset-swap-directed-nonce, settled through the emulator', () =>
+    trade(viaEmulator, 121, true, 'asset-swap-directed-nonce'));
+
+  await t.test('client on its defaults (as the mutinynet wallet): asset-swap-directed-nonce-v2, settled by arkd alone', async () =>
+    trade(await market('arkd', 124), 125, false, 'asset-swap-directed-nonce-v2'));
+
+  t.after(() => { for (const l of lines) t.diagnostic(`striker ${l}`); });
 });
