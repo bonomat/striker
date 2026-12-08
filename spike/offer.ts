@@ -6,7 +6,7 @@ import { arkade, asset, buildOffchainTx, EmulatorPacket, Extension, Transaction,
 import { RawWitness } from '@scure/btc-signer';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { coinsAt, covenantLeaf, exitLeaf, fundedWallet, issueDemoUsd, ownerLeaf, submitToArkd, walletCoins, type Chain, type TestWallet } from './harness.js';
+import { arkdCovenantLeaf, coinsAt, covenantLeaf, exitLeaf, fundedWallet, issueDemoUsd, ownerLeaf, submitToArkd, walletCoins, type Chain, type TestWallet } from './harness.js';
 
 type Ops = Parameters<typeof arkade.ArkadeScript.encode>[0];
 
@@ -141,15 +141,20 @@ export interface Offer extends QuoteContext {
   /** Fill scripts by side: `fill[SELL_BTC]`, `fill[SELL_USD]`. */
   fill: [Uint8Array, Uint8Array];
   tree: VtxoScript; address: string;
+  /** Who co-signs the Fill leaves after running the script: the separate emulator, or arkd itself. */
+  cosigner: Cosigner;
 }
+export type Cosigner = 'emulator' | 'arkd';
 /** Leaf index of each spend path in the offer tree. */
 export const LEAF = { sellBtc: 0, sellUsd: 1, owner: 2, exit: 3 } as const;
-/** Leaves: 0 fill sell-BTC, 1 fill sell-USD (server + emulator⊕script), 2 owner (maker + server), 3 exit (maker, CSV seconds). */
-export function offerTree(chain: Chain, maker: Uint8Array, epoch: bigint, usd: string, exitSeconds = 1536n): Offer {
+/** Leaves: 0 fill sell-BTC, 1 fill sell-USD (server + emulator⊕script, or server + server⊕script when
+ * `cosigner` is arkd), 2 owner (maker + server), 3 exit (maker, CSV seconds). */
+export function offerTree(chain: Chain, maker: Uint8Array, epoch: bigint, usd: string, exitSeconds = 1536n, cosigner: Cosigner = 'emulator'): Offer {
   const ctx = { maker, epoch, usd };
   const fill: [Uint8Array, Uint8Array] = [fillScript(ctx, SELL_BTC), fillScript(ctx, SELL_USD)];
-  const tree = new VtxoScript([...fill.map(s => covenantLeaf(chain, s)), ownerLeaf(chain, maker), exitLeaf(maker, exitSeconds)]);
-  return { ...ctx, fill, tree, address: tree.address('tark', chain.server).encode() };
+  const leaf = cosigner === 'arkd' ? arkdCovenantLeaf : covenantLeaf;
+  const tree = new VtxoScript([...fill.map(s => leaf(chain, s)), ownerLeaf(chain, maker), exitLeaf(maker, exitSeconds)]);
+  return { ...ctx, fill, tree, address: tree.address('tark', chain.server).encode(), cosigner };
 }
 
 // ------------------------------------------------------------ tx builder

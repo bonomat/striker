@@ -12,6 +12,8 @@
 // `asset-swap-directed-nonce` is the same covenant with `<nonce> OP_DROP` in front of `fulfill`,
 // nonce = SHA256("arkade/asset-rfq-nonce/v1" ‖ rfq_id), so two requests on identical terms get
 // different deposit addresses. `vectors/asset-swap-directed-nonce.json` pins that variant.
+// `asset-swap-directed-nonce-v2` is the same script with `fulfill` as `[taker, server⊕script]`:
+// arkd's own key, tweaked, instead of server + a separate emulator. arkd ≥ 0.9.27 signs it.
 //
 // `createOffer` always sets exitDelay to arkd's unilateralExitDelay, so a real client's deposit
 // has all three leaves.
@@ -40,6 +42,8 @@ export interface DirectedSwap {
   exitDelay?: bigint;
   /** `asset-swap-directed-nonce` only: `rfqNonce(rfq_id)`. */
   nonce?: Uint8Array;
+  /** `asset-swap-directed-nonce-v2`: arkd co-signs `fulfill` itself (no separate emulator key). */
+  operatorSigns?: boolean;
 }
 
 /** The nonce `asset-swap-directed-nonce` commits to: SHA256("arkade/asset-rfq-nonce/v1" ‖ rfq_id bytes). */
@@ -61,7 +65,9 @@ export function fulfillScript(p: DirectedSwap): Uint8Array {
 export const DIRECTED_LEAF = { fulfill: 0, cancel: 1, exit: 2 } as const;
 export function directedSwapTree(p: DirectedSwap) {
   const script = fulfillScript(p);
-  const fulfill = MultisigTapscript.encode({ pubkeys: [p.taker, p.server, arkade.computeArkadeScriptPublicKey(p.emulator, script)] }).script;
+  const fulfill = MultisigTapscript.encode({ pubkeys: p.operatorSigns
+    ? [p.taker, arkade.computeArkadeScriptPublicKey(p.server, script)]
+    : [p.taker, p.server, arkade.computeArkadeScriptPublicKey(p.emulator, script)] }).script;
   const cancel = MultisigTapscript.encode({ pubkeys: [p.user, p.server] }).script;
   const exit = p.exitDelay === undefined ? undefined : exitLeaf(p.user, p.exitDelay);
   return { script, fulfill, cancel, exit, tree: new VtxoScript(exit ? [fulfill, cancel, exit] : [fulfill, cancel]) };

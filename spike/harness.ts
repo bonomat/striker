@@ -121,6 +121,13 @@ export function covenantTree(chain: Chain, script: Uint8Array, extraLeaves: Uint
 export function covenantLeaf(chain: Chain, script: Uint8Array) {
   return MultisigTapscript.encode({ pubkeys: [chain.server, arkade.computeArkadeScriptPublicKey(chain.emulatorKey, script)] }).script;
 }
+/** The same covenant co-signed by arkd itself (arkd ≥ 0.9.27 runs Arkade Script in its signer):
+ * [server, server⊕script]. arkd validates every leaf of a spent tree and only recognises its
+ * tweaked key next to its plain key, so the plain key stays; the tweaked signature is what
+ * enforces the script. */
+export function arkdCovenantLeaf(chain: Chain, script: Uint8Array) {
+  return MultisigTapscript.encode({ pubkeys: [chain.server, arkade.computeArkadeScriptPublicKey(chain.server, script)] }).script;
+}
 export function ownerLeaf(chain: Chain, owner: Uint8Array) {
   return MultisigTapscript.encode({ pubkeys: [owner, chain.server] }).script;
 }

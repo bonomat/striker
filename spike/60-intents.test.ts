@@ -11,20 +11,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { SingleKey } from '@arkade-os/sdk';
-import { coinAt, connect, disposeWallets, publicKey, refused, secret, submitBuilt, walletCoins, type Chain } from './harness.js';
+import { coinAt, connect, submitToArkd, disposeWallets, publicKey, refused, secret, submitBuilt, walletCoins, type Chain } from './harness.js';
 import { SELL_USD, buildTx, covenantInput, demoUsd, ensureFunded, makerLeg, minReceived, offerTree, signQuote, sweepOffer, usdOf, type Coin, type Quote, type TxInput, type TxOutput } from './offer.js';
 import { DIRECTED_LEAF, directedSwapTree, rfqNonce, type DirectedSwap } from './intents.js';
+import { randomBytes } from 'node:crypto';
+import { attachPrevArkTxs } from '@arkade-os/sdk';
 
 const USD = 100_000_000n;
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const now = () => BigInt(Math.floor(Date.now() / 1000));
 
-for (const version of ['asset-swap-directed', 'asset-swap-directed-nonce']) test(`${version} covenant matches @arkade-os/swap@0.1.22 byte for byte`, () => {
+for (const version of ['asset-swap-directed', 'asset-swap-directed-nonce', 'asset-swap-directed-nonce-v2']) test(`${version} covenant matches @arkade-os/swap@0.1.22 byte for byte`, () => {
   const v = JSON.parse(readFileSync(new URL(`./vectors/${version}.json`, import.meta.url), 'utf8'));
   const u = (s: string) => Uint8Array.from(Buffer.from(s, 'hex'));
   if (v.inputs.rfqId) assert.equal(hex(rfqNonce(v.inputs.rfqId)), v.inputs.nonce);
   const d = directedSwapTree({ receiver: u(v.inputs.receiver), user: u(v.inputs.user), taker: u(v.inputs.taker), server: u(v.inputs.server), emulator: u(v.inputs.emulator),
-    assetId: v.inputs.assetId, wantAmount: BigInt(v.inputs.wantAmount), exitDelay: BigInt(v.inputs.exitDelaySeconds), ...(v.inputs.rfqId && { nonce: rfqNonce(v.inputs.rfqId) }) });
+    assetId: v.inputs.assetId, wantAmount: BigInt(v.inputs.wantAmount), exitDelay: BigInt(v.inputs.exitDelaySeconds), ...(v.inputs.rfqId && { nonce: rfqNonce(v.inputs.rfqId) }), operatorSigns: version.endsWith('-v2') });
   assert.equal(hex(d.script), v.fulfillArkadeScript);
   assert.equal(hex(d.fulfill), v.fulfillLeaf);
   assert.equal(hex(d.cancel), v.cancelLeaf);
@@ -63,10 +65,11 @@ test('Striker fills an Intents deposit from a maker offer covenant', { timeout: 
   const depositCoin = await coinAt(chain, deposit.tree, depositTxid);
 
   /** in 0 the deposit (fulfill), in 1 the maker (Fill sell-USD); `signer` signs the deposit's taker slot. */
-  async function fill(o: { signer?: SingleKey | null; payUsd?: bigint; payTo?: Uint8Array; maker?: Coin } = {}) {
+  async function fill(o: { signer?: SingleKey | null; payUsd?: bigint; payTo?: Uint8Array; maker?: Coin; dep?: { tree: typeof deposit.tree; script: Uint8Array; coin: Coin } } = {}) {
+    const dep = o.dep ?? { tree: deposit.tree, script: deposit.script, coin: depositCoin };
     const { message, signature } = signQuote(offer, quote, secret(110));
     const leg = makerLeg({ offer, coin: o.maker ?? offerCoin, quote, message, signature, sold: want, received: pay });
-    const depositIn: TxInput = { ...covenantInput(depositCoin, deposit.tree, deposit.script, [], DIRECTED_LEAF.fulfill), signer: o.signer === null ? undefined : o.signer ?? striker };
+    const depositIn: TxInput = { ...covenantInput(dep.coin, dep.tree, dep.script, [], DIRECTED_LEAF.fulfill), signer: o.signer === null ? undefined : o.signer ?? striker };
     const outs: TxOutput[] = [
       { script: o.payTo ?? client.pkScript, amount: carrier, assets: [{ assetId: usd, amount: o.payUsd ?? want }] },
       leg.change,
@@ -106,5 +109,64 @@ test('Striker fills an Intents deposit from a maker offer covenant', { timeout: 
     t.diagnostic(`fill tx ${txid}: emulator submitTx + attachPrevArkTxs ${ms.toFixed(0)} ms`);
   });
 
+  // asset-swap-directed-nonce-v2: arkd co-signs `fulfill` itself. Its key tweak cannot share a tx
+  // with a separately emulator-signed input, so the maker's offer moves to arkd's key as well.
+  const offerA = offerTree(chain, maker.publicKey, 0n, usd, 1536n, 'arkd');
+  await sweepOffer(chain, offerA, maker);
+  let offerACoin: Coin = await coinAt(chain, offerA.tree, await maker.wallet.send({ address: offerA.address, amount: 100_000, assets: [{ assetId: usd, amount: 1_000n * USD }] }));
+  const signedA = signQuote(offerA, quote, secret(110));
+  async function depositV2() {
+    const v2 = directedSwapTree(terms({ nonce: rfqNonce(randomBytes(32).toString('hex')), operatorSigns: true }));
+    const coin = await coinAt(chain, v2.tree, await client.wallet.send({ address: v2.tree.address('tark', chain.server).encode(), amount: Number(pay + carrier + fee) }));
+    return { ...v2, coin };
+  }
+  async function fillV2(dep: Awaited<ReturnType<typeof depositV2>>, o: { signer?: SingleKey | null; payUsd?: bigint; received?: bigint; withOffer?: typeof offer; withCoin?: Coin } = {}) {
+    const book = o.withOffer ?? offerA, coin = o.withCoin ?? offerACoin;
+    const sig = o.withOffer ? signQuote(book, quote, secret(110)) : signedA;
+    const leg = makerLeg({ offer: book, coin, quote, ...sig, sold: want, received: o.received ?? pay });
+    const outs: TxOutput[] = [{ script: client.pkScript, amount: carrier, assets: [{ assetId: usd, amount: o.payUsd ?? want }] }, leg.change, { script: strikerWallet.pkScript, amount: pay + fee - (o.received ?? pay) }];
+    if (o.payUsd !== undefined && o.payUsd < want) outs[1] = { ...leg.change, assets: [{ assetId: usd, amount: usdOf(coin, usd) - o.payUsd }] };
+    const built = await buildTx(chain, [{ ...covenantInput(dep.coin, dep.tree, dep.script, [], DIRECTED_LEAF.fulfill), signer: o.signer === null ? undefined : o.signer ?? striker }, leg.input], outs);
+    await attachPrevArkTxs(built.arkTx, built.prevTxids, chain.indexer);
+    return built;
+  }
+  // One deposit serves every case: refusals leave it unspent, the last test fills it.
+  const dV2 = await depositV2();
+  const viaArkd = async (b: Awaited<ReturnType<typeof fillV2>>) => submitToArkd(chain, b.arkTx, b.checkpoints);
+
+  await t.test('nonce-v2: only the quoting solver can fill', async () => {
+    const d = dV2;
+    await assert.rejects(async () => viaArkd(await fillV2(d, { signer: null })), /missing tapscript spend sig in ark tx input 0/);
+  });
+  await t.test('nonce-v2: arkd itself refuses underpaying the client', async () => {
+    // The nonce push moves the amount VERIFY from 45 to 79.
+    const d = dV2;
+    await refused(async () => viaArkd(await fillV2(d, { payUsd: want - 1n })), /input 0: .*position=79: OP_VERIFY failed/);
+  });
+  await t.test('nonce-v2: arkd itself enforces the maker\'s signed quote', async () => {
+    const d = dV2;
+    await refused(async () => viaArkd(await fillV2(d, { received: pay - 1n })), /input 1: .*OP_VERIFY failed/);
+  });
+  await t.test('nonce-v2: cannot share a tx with an emulator-signed offer, by either route', async () => {
+    const d = dV2;
+    // The emulator demands arkd's tweaked-key signature up front; arkd has no emulator signature.
+    await assert.rejects(async () => submitBuilt(chain, await fillV2(d, { withOffer: offer, withCoin: offerCoin })), /checkpoint 0: missing signature for/);
+    await assert.rejects(async () => viaArkd(await fillV2(d, { withOffer: offer, withCoin: offerCoin })), /missing tapscript spend sig in ark tx input 1/);
+  });
+  await t.test('nonce-v2: one tx straight to arkd, no emulator at all', async () => {
+    const d = dV2;
+    const before = BigInt(offerACoin.value);
+    const t0 = performance.now();
+    const { txid, finalizedOnSubmit } = await viaArkd(await fillV2(d));
+    const ms = performance.now() - t0;
+    assert.ok(finalizedOnSubmit, 'arkd finalized inside submitTx');
+    offerACoin = await coinAt(chain, offerA.tree, txid);
+    assert.equal(BigInt(offerACoin.value), before + pay);
+    const paid = (await walletCoins(chain, client)).find(c => c.txid === txid && c.vout === 0);
+    assert.equal(usdOf(paid!, usd), want);
+    t.diagnostic(`nonce-v2 fill ${txid}: arkd submitTx ${ms.toFixed(0)} ms`);
+  });
+
   t.after(() => sweepOffer(chain, offer, maker).catch(() => undefined));
+  t.after(() => sweepOffer(chain, offerA, maker).catch(() => undefined));
 });
