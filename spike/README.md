@@ -22,8 +22,69 @@ allocated so parallel suites never share wallets:
 | 60–79 | swap covenant + taker dust (§13 7, 8) | `swap.ts`, `20-swap*.test.ts` |
 | 80–99 | renewal + L1 exit (§13 9, 11) | `renew.ts`, `40-renew*.test.ts` |
 | 100–109 | asset claims vs arkd (§14) | `asset-claims.ts`, `50-asset-claims.test.ts` |
+| 110–119 | Striker fills an Intents deposit (covenants only) | `intents.ts`, `60-intents.test.ts`, `vectors/asset-swap-directed*.json` |
+| 120–129 | Ark Labs' Intents client ⇄ Striker over Nostr, end to end | `solver.ts`, `intents-client/`, `70-intents-rfq.test.ts` |
 
 ## Findings
+
+### Striker fills Arkade Intents deposits (2026-12-08)
+
+- **A Striker maker's offer covenant can fill an Arkade Intents client's deposit in one tx, with
+  Striker fronting nothing.** Inputs `[client deposit (fulfill), maker offer (Fill sell-USD)]`, outputs
+  `[client: wanted USD + carrier, maker change, Striker fee]`. Both covenants pair an input with the
+  output at its own index and ignore everything else, so they compose. ~105 ms for emulator
+  `submitTx` on regtest (arkd v0.9.25, emulator v0.0.10-rc.0).
+- The client side is Ark Labs' directed asset swap (`asset-swap-directed.ark` and
+  `asset-swap-directed-nonce.ark` in `@arkade-os/swap@0.1.22`, what their asset RFQ funds).
+  `intents.ts` rebuilds both with our SDK; `vectors/asset-swap-directed*.json` pin them byte for
+  byte (script, all three leaves, address) to the package's own `offerVtxoScript`. Regenerate with
+  `intents-client/gen-vectors.mjs` (that package pins SDK 0.5.20, so it is not in this workspace).
+- Real deposits have three leaves: `fulfill`, `cancel`, and an `exit` leaf (`[user]` after CSV)
+  that `createOffer` always adds with arkd's `unilateralExitDelay`. Leave it out and the address
+  differs from what the client funds.
+- `fulfill` is `[taker, server, emulator⊕script]`: only the quoting solver (Striker's key as
+  `taker`) can complete it. A tx without that signature is rejected by the emulator
+  (`checkpoint 0: missing signature for <taker>`). Underpaying the client fails `input 0` at the
+  amount `VERIFY`; paying another script fails at the final `OP_EQUAL`.
+- `receiver` is the witness program of the client's Ark address, not its key (`user` is the cancel
+  key). An Ark wallet address is a VTXO-tree output key, so the two differ.
+
+### Ark Labs' Intents client trades through Striker over Nostr (2026-12-08)
+
+`70-intents-rfq.test.ts`, three separate parties:
+
+1. **Client**: `intents-client/client.mjs`, a separate process built only from Ark Labs' published
+   packages (`@arkade-os/swap@0.1.22` on SDK 0.5.20). It calls their `requestArkadeSwap` with their
+   `nostrRfqTransport`, exactly as their own e2e does, and funds what it derived.
+2. **Striker**: `solver.ts` speaks their RFQ protocol (`docs/rfq-protocol.md` in
+   `arkade-os/intent-solver`: kind 24859, NIP-44, `rfq_request`/`rfq_quote`/`rfq_status`), prices
+   from a maker's signed Striker quote, watches the deposit and fills it.
+3. **Maker**: a Striker offer covenant, unchanged.
+
+The relay is stock strfry 1.0.4 in Docker (the test starts it if nothing listens on
+`STRIKER_RELAY`, default `ws://127.0.0.1:7777`).
+
+- **Works end to end, repeatably.** The client buys 50 USD; Striker quotes 50 830 sats (maker
+  50 000, carrier 330, fee 500); the client verifies the address against its own derivation, funds
+  it, and Striker settles one Arkade tx paying the client at output 0, the maker at output 1 and
+  itself at output 2. Quote round trip over Nostr as the client sees it: ~265 ms (incl. its
+  operator-info fetch and derivation). Fill submit ~105 ms. Client sees `settled` ~0.9 s after
+  funding, mostly polling intervals.
+- **The client checks Striker's work.** A quote naming an address the client cannot derive is
+  refused before anything is funded (`AddressMismatch`).
+- **Use the nonce version.** Their client lists `asset-swap-directed-nonce` first and Striker
+  quotes it. Without the nonce, two requests on identical terms derive the same address, so a
+  deposit cannot be matched to its request. Striker refuses a second live quote on an identical
+  address (`quote_conflict`) for clients that only offer `asset-swap-directed`.
+- **strfry replays "ephemeral" events.** It keeps kind 20000–29999 for
+  `ephemeralEventsLifetimeSeconds` (300 s by default) and hands them to new subscribers, so a
+  restarted solver re-quotes requests up to 5 minutes old. Striker subscribes with `since: now` and
+  drops requests older than 30 s. Found because a rerun filled a deposit under a stale request's id.
+- The `dockurr/strfry` image ships a pubkey-whitelist write policy; the test removes it.
+- Not covered: solver card publication (kind 38859) and registry listing, open RFQ bids
+  (kind 24860), the `wantBtc` direction (client sells USD), `asset-swap-directed-nonce-v2` (needs
+  an arkd that co-signs Arkade Script), batching several deposits against one maker, more than one
+  maker, and a deposit funded after `valid_until` (Striker refuses to fill; not exercised).
 
 - arkd rejects block-based CSV exit leaves (`INVALID_VTXO_SCRIPT: CSV block type not allowed`).
   Exit leaves must use seconds (multiple of 512).
