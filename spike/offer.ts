@@ -249,7 +249,9 @@ export function finalWeight(signedArkTx: string) {
  * reruns reuse the balance they already hold and spare the regtest faucet. */
 export async function ensureFunded(chain: Chain, n: number, min: number): Promise<TestWallet> {
   const w = await fundedWallet(chain, n, 0);
-  const have = (await w.wallet.getBalance()).total;
+  // `available`, not `total`: total counts `recoverable` (expired, swept) VTXOs, which offchain
+  // sends cannot spend, so a long-lived regtest would never top up.
+  const have = (await w.wallet.getBalance()).available;
   if (have >= min) return w;
   return fundedWallet(chain, n, min - have);
 }
