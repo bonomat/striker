@@ -394,7 +394,7 @@ upstream emulator v0.0.10-rc.0, `@arkade-os/sdk` 0.5.6); see `spike/`.
 | §13 item | Result |
 |---|---|
 | 1 Quote validity | ✔ bad signature, wrong epoch, expired and underpaying fills refused |
-| 2 Late submission | ⚠ possible via batch intents, via the emulator's on-chain endpoint and via leaves with a key after the emulator; closed by the `OP_PUSHEXPIRY` + intent gate and `[server, emulator]` leaves (§2) |
+| 2 Late submission | ⚠ on arkd v0.9.25: possible via batch intents, via the emulator's on-chain endpoint and via leaves with a key after the emulator; closed by the `OP_PUSHEXPIRY` + intent gate and `[server, emulator]` leaves (§2). arkd v0.9.27 re-runs the script on submit and on intent registration and refuses both held paths (spike `30-emulator-late`); the gate stays as defence in depth |
 | 3 Floor | ✔ holds across 3 chained partial fills; `min_fill` enforced |
 | 4 Epoch bump | ✔ owner-leaf self-spend cancels all old quotes |
 | 5 Two-asset offer VTXO | ✔ fills in both directions, payments land in the change |
