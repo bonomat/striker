@@ -26,6 +26,8 @@ export const CONTRACT_VERSIONS: Record<Cosigner, readonly string[]> = {
   arkd: ['asset-swap-directed-nonce-v2'],
   emulator: ['asset-swap-directed-nonce', 'asset-swap-directed'],
 };
+/** Who must co-sign a deposit of this version, hence which Fill leaf and route the fill takes. */
+const cosignerOf = (version: string): Cosigner => version === 'asset-swap-directed-nonce-v2' ? 'arkd' : 'emulator';
 const NONCE_VERSIONS = new Set(['asset-swap-directed-nonce', 'asset-swap-directed-nonce-v2']);
 /** Requests older than this are replays: strfry hands stored ephemeral events to new subscribers. */
 const MAX_REQUEST_AGE_S = 30;
@@ -65,7 +67,9 @@ export function startSolver(o: SolverOptions) {
   const { chain, book } = o;
   const pub = getPublicKey(o.secret);
   const taker = Key.fromPrivateKey(o.secret);
-  const served = CONTRACT_VERSIONS[book.offer.cosigner];
+  // A 'both' offer carries Fill leaves for either co-signer, so one coin serves every version.
+  const served: readonly string[] = book.offer.cosigner === 'both'
+    ? [...CONTRACT_VERSIONS.arkd, ...CONTRACT_VERSIONS.emulator] : CONTRACT_VERSIONS[book.offer.cosigner];
   const usd = book.offer.usd;
   const pair = `arkade:BTC->arkade:${usd}`;
   const carrier = chain.dust;
@@ -168,14 +172,15 @@ export function startSolver(o: SolverOptions) {
   /** Fill one funded deposit: in 0 deposit (fulfill, Striker signs), in 1 maker (Fill sell-USD). */
   async function fill(s: Swap, depositCoin: Coin) {
     s.state = 'filling'; s.updatedAt = nowS();
-    const leg = makerLeg({ offer: book.offer, coin: book.coin, quote: book.quote, message: book.message, signature: book.signature, sold: s.want, received: s.pay });
+    const via = cosignerOf(s.version);
+    const leg = makerLeg({ offer: book.offer, coin: book.coin, quote: book.quote, message: book.message, signature: book.signature, sold: s.want, received: s.pay, via });
     const outs: TxOutput[] = [{ script: s.payTo, amount: s.carrier, assets: [{ assetId: usd, amount: s.want }] }, leg.change];
     if (s.fee > 0n) outs.push({ script: o.feeTo, amount: s.fee });
     const t0 = performance.now();
     const built = await buildTx(chain, [{ ...covenantInput(depositCoin, s.deposit.tree, s.deposit.script, [], DIRECTED_LEAF.fulfill), signer: taker }, leg.input], outs);
     // arkd-cosigned: one submitTx straight to arkd. Emulator-cosigned: through the emulator.
     let txid: string;
-    if (book.offer.cosigner === 'arkd') {
+    if (via === 'arkd') {
       await attachPrevArkTxs(built.arkTx, built.prevTxids, chain.indexer);
       ({ txid } = await submitToArkd(chain, built.arkTx, built.checkpoints));
     } else ({ txid } = await submitBuilt(chain, built));

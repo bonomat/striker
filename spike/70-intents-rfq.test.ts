@@ -94,7 +94,7 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
   const strikerWallet = await ensureFunded(chain, 122, 0);   // Striker's fee address
 
   for (const id of (await walletCoins(chain, maker)).flatMap(c => (c.assets ?? []).map(a => a.assetId)))
-    for (const cosigner of ['emulator', 'arkd'] as const) await sweepOffer(chain, offerTree(chain, maker.publicKey, 0n, id, 1536n, cosigner), maker);
+    for (const cosigner of ['emulator', 'arkd', 'both'] as const) await sweepOffer(chain, offerTree(chain, maker.publicKey, 0n, id, 1536n, cosigner), maker);
   await ensureFunded(chain, 120, 400_000);
   const usd = await demoUsd(chain, maker);
   const quote: Quote = { side: SELL_USD, rateNum: 1n, rateDen: 100_000n, floor: 0n, minFill: 1n * USD, expiry: now() + 3_600n };
@@ -103,7 +103,7 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
   let tamper: ((q: Record<string, any>) => Record<string, any>) | undefined;
   const lines: string[] = [];
   /** The maker rests 100 000 sats + 1 000 USD at 100 000 USD/BTC; Striker (key `n`) holds its signed quote. */
-  async function market(cosigner: Cosigner, n: number) {
+  async function market(cosigner: Cosigner | 'both', n: number) {
     const offer = offerTree(chain, maker.publicKey, 0n, usd, 1536n, cosigner);
     const coin = await coinAt(chain, offer.tree, await maker.wallet.send({ address: offer.address, amount: 100_000, assets: [{ assetId: usd, amount: 1_000n * USD }] }));
     t.after(() => sweepOffer(chain, offer, maker).catch(() => undefined));
@@ -163,7 +163,8 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
       // The maker was paid out of the client's deposit; Striker took only the fee.
       const change = await coinAt(chain, m.offer.tree, swap.fillTxid);
       assert.equal(BigInt(change.value), BigInt(m.start.value) + pay, 'maker change gains the payment');
-      assert.equal(usdOf(change, usd), 950n * USD, 'maker change keeps the rest of its USD');
+      assert.equal(usdOf(change, usd), usdOf(m.start, usd) - want, 'maker change keeps the rest of its USD');
+      m.start = change;   // the next trade on this market spends the change
       const feeCoin = (await walletCoins(chain, strikerWallet)).find(c => c.txid === swap.fillTxid && c.vout === 2);
       assert.equal(BigInt(feeCoin?.value ?? 0), fee);
 
@@ -189,6 +190,14 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
 
   await t.test('client on its defaults (as the mutinynet wallet): asset-swap-directed-nonce-v2, settled by arkd alone', async () =>
     trade(await market('arkd', 124), 125, false, 'asset-swap-directed-nonce-v2'));
+
+  // One offer coin with Fill leaves for both co-signers: the same liquidity serves a mainnet-style
+  // client (emulator pinned) and a mutinynet-style one (defaults), one after the other.
+  const both = await market('both', 126);
+  await t.test('one dual-cosigner offer: an emulator-pinned client, settled through the emulator', () =>
+    trade(both, 127, true, 'asset-swap-directed-nonce'));
+  await t.test('the same offer\'s change: a default client, nonce-v2, settled by arkd alone', () =>
+    trade(both, 128, false, 'asset-swap-directed-nonce-v2'));
 
   t.after(() => { for (const l of lines) t.diagnostic(`striker ${l}`); });
 });

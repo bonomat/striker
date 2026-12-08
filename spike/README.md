@@ -109,6 +109,18 @@ The relay is stock strfry 1.0.4 in Docker (the test starts it if nothing listens
 - End to end (`70-intents-rfq.test.ts`), their client on its defaults quotes nonce-v2 from Striker,
   funds, and Striker settles it with arkd alone. Striker serves the versions its maker's offer can
   settle with: nonce-v2 for an arkd-cosigned offer, nonce/directed for an emulator-cosigned one.
+- **One offer serves both kinds of client.** The mainnet wallet pins the separate emulator (it gets
+  nonce or directed); the mutinynet wallet and the client's defaults use arkd (nonce-v2). Rather than
+  split a maker's liquidity across two offers, `offerTree(…, 'both')` adds a second pair of Fill
+  leaves co-signed by arkd: `[sellBtc, sellUsd, owner, exit, arkdSellBtc, arkdSellUsd]`. Same
+  scripts, so the same signed quote and price checks apply. The solver serves every version from that
+  book and picks the leaf and the route per deposit (`makerLeg({…, via})`). End to end, one coin
+  settled an emulator-pinned client through the emulator, and its change then settled a default
+  client through arkd alone. Neither the emulator nor arkd objects to the other co-signer's leaves.
+- **Gotcha: `tree.leaves[i]` is not the `i`th script.** `VtxoScript.leaves` is in taptree DFS order,
+  which differs from construction order for 6, 7, 10, … leaves. With six leaves, "leaf 5" came back
+  as the exit leaf (`invalid spending tapscript on input 1: …b275…ac`), and the emulator, handed the
+  wrong leaf, left the input unsigned. `harness.ts` `leafAt(tree, i)` looks the leaf up by script.
 
 ### How their wallet finds solvers (mutinynet.arkade.money, 2026-12-08)
 
