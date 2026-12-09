@@ -24,3 +24,14 @@ test('offer.json is compiled from offer.ark as checked in (arkadec 0.2.0)', () =
 test('the TypeScript loader reproduces vectors/offer.json', () => {
   assert.deepEqual(offerVectors(), JSON.parse(read('./vectors/offer.json')));
 });
+
+test('the vectors cover a sellBtc quote and an asset group index at the script-number sign boundary', () => {
+  const v = JSON.parse(read('./vectors/offer.json'));
+  assert.equal(v.quote.fields.side, '1', 'quote: the maker sells the asset');
+  assert.equal(v.quoteSellBtc.fields.side, '0', 'quoteSellBtc: the maker sells sats');
+  assert.notDeepEqual(v.quoteSellBtc.fillWitness, v.quote.fillWitness);
+  // gidx 0x8000 (u16 LE `0080`) is a 3-byte script number: push 03, then 00 80 00.
+  assert.match(v.highGroupIndex.asset, /0080$/);
+  assert.ok(v.highGroupIndex.arkadeScripts.sellUsd.startsWith('03008000'), 'gidx pushed as 3-byte script number');
+  assert.notEqual(v.highGroupIndex.address, v.address);
+});

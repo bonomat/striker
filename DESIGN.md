@@ -109,6 +109,10 @@ tag = "striker/quote/v2" ‖ maker_pubkey(32) ‖ epoch(u64 LE) ‖ asset_id(34)
   `min_fill` > 0; `floor` by its top byte, since `00…00 80` is negative zero and reads as 0; a
   negative expiry already fails), so a third-party signer that skips the rule can't be filled
   on such a quote.
+- **Arithmetic.** The price check multiplies two u63 values (`received × rate_den`,
+  `sold × rate_num`, up to 2^126). On the arkd we pin (v0.9.27, arkade VM v0.2.0) a product
+  that overflows int64 is promoted to an exact big integer, so the comparison is exact, never
+  wrapped; `harness/tests/70` pins this with products above 2^64.
 - **Floor instead of maximum.** "Up to X" could be reused on every chained change VTXO. A
   balance floor bounds what a chain of partial fills can take from _one_ VTXO, with no extra
   state. It is not a cumulative cap: two VTXOs at the same offer address can each be filled
@@ -346,6 +350,9 @@ every few seconds at no cost.
 | Immediate-or-cancel | Client sweeps what's available, then stops                  |
 | Min fill size       | Script (`min_fill`)                                         |
 | Post-only           | Striker rule: reject orders that would cross                |
+
+`min_fill` is checked per covenant spend, on the aggregate the maker input sells to all takers in
+one transaction, not per taker; Striker's matcher enforces it per order.
 
 Breaking a rule that only Striker enforces can execute an order in an unwanted way. It can't
 make anyone lose funds outside their own signed terms.
