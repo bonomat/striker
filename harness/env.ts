@@ -123,14 +123,15 @@ export async function disposeWallets() { await Promise.all(wallets.splice(0).map
 
 /** A plain Ark wallet the harness itself drives (the bank that issues the test asset). */
 export async function harnessWallet(env: Env, secret: Uint8Array) {
+  const identity = SingleKey.fromPrivateKey(secret);
   const wallet = await Wallet.create({
-    identity: SingleKey.fromPrivateKey(secret), arkProvider: env.ark, indexerProvider: env.indexer,
+    identity, arkProvider: env.ark, indexerProvider: env.indexer,
     onchainProvider: new EsploraProvider(ESPLORA_URL, { forcePolling: true, pollingInterval: 2000 }),
     storage: { walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository() },
     settlementConfig: false,
   });
   wallets.push(wallet);
-  return { wallet, address: await wallet.getAddress() };
+  return { wallet, identity, address: await wallet.getAddress() };
 }
 
 /** Issues a fresh test asset (8 decimals) from a new bank wallet, funded from the faucet. */

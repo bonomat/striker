@@ -2,8 +2,9 @@
 
 Black-box tests for Striker. The harness starts the system under test (SUT) as a process and
 reaches it only through external interfaces: the launch contract ([sut.ts](./sut.ts)), Nostr RFQ,
-and arkd with its indexer. It imports no Striker code, so the same suite runs against the spike
-today and the Rust Striker and maker later.
+and arkd with its indexer. It imports no Striker code, only the shared contract definitions in
+[contracts/](../contracts), so the same suite runs against the spike today and the Rust Striker
+and maker later.
 
 ```sh
 npm run regtest -- start                  # Ark Labs' arkade-regtest, pinned; arkd ≥ v0.9.27
@@ -20,6 +21,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | [sut.ts](./sut.ts) | The launch contract and `launch()`: config in, `wallets` → harness funds them → `ready` with the solver key and each maker's offer address. |
 | [actors/taker-a.ts](./actors/taker-a.ts) | Taker A: Ark Labs' Intents client (`@arkade-os/swap`, own lockfile) on its defaults, so `asset-swap-directed-nonce-v2` with arkd as co-signer. |
 | [process.ts](./process.ts) | Runs a child process that reports JSON events per line. |
+| [tx.ts](./tx.ts) | Hand-built Arkade transactions (asset packet, covenant witnesses), submitted straight to arkd; `refusedByCovenant`. |
 | [tests/](./tests) | Scenarios. |
 
 ## Rules
@@ -35,9 +37,20 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 
 | Test | Status against the spike |
 |---|---|
+| **10 Taker A** | |
 | Taker A alone: quote over Nostr, deposit, settled by arkd | passes |
 | Two Taker A at once against one maker settle in one transaction | todo: the spike fills one deposit at a time |
 | Two makers: Taker A is quoted the better price | todo: the spike holds one maker book |
+| **20 Attacks** (a malicious taker holding a genuine maker quote; each refused by arkd on the maker's input) | |
+| The maker's `offerAddress` is `contracts/offer.ark` for its key, epoch and asset | passes |
+| Control: an honest fill built by the harness settles | passes |
+| Underpaying the maker by one sat | refused: price check |
+| A quote not signed by the maker; a maker quote for another epoch | refused: `OP_CHECKSIGFROMSTACK` |
+| An expired quote; below `min_fill`; below the floor | refused: each at its own check |
+| The maker's change sent anywhere but the offer | refused: `OP_TUNNEL` (script not preserved) |
+| Two coins of one offer counting one change output (index pairing) | refused on input 1 |
 
-Next: the attacker suite (a malicious taker and a malicious Striker, each refused by arkd), then
-Taker B once the Striker API is specified.
+`HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
+
+Next: Taker B once the Striker API is specified; the same attacks from a malicious Striker
+(fills built by the SUT), and the renew path once it is in `offer.ark`.
