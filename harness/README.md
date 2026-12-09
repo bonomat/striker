@@ -55,7 +55,9 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | Two coins of one offer counting one change output (index pairing)                                              | refused on input 1                          |
 | **30 Renew** (the harness plays Striker; arkd is the only co-signer)                                           |                                             |
 | Striker renews an offer through a batch: same script, value and assets, later expiry                           | passes                                      |
-| Renewal with value − 1, another script, assets − 1                                                             | refused at registration: `OP_TUNNEL`        |
+| A renewal that pays arkd `maxFee` sats (renewed output that much short): same script and assets, later expiry  | passes                                      |
+| Renewal paying `maxFee` + 1                                                                                    | refused at registration: the value check    |
+| Renewal to another script, assets − 1                                                                          | refused at registration: `OP_TUNNEL`        |
 | An onchain output; another cosigner; an extra cosigner; before the window                                      | refused: each at its own check              |
 | A renewal proof Striker did not sign                                                                           | refused: no signature                       |
 | An offchain spend through the renew leaf                                                                       | refused: no intent message                  |

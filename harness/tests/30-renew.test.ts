@@ -4,7 +4,9 @@
 // batch with a later expiry; every misuse is refused when the intent is registered.
 //
 // Fees: `.env.regtest` charges an intent input only when it expires more than ~6 days out, and
-// regtest VTXOs expire after a day, so the exact-value renewal the contract demands is free here.
+// regtest VTXOs expire after a day, so an exact-value renewal is free here. The offer lets a
+// renewal pay arkd up to `maxFee` sats from the coin; to exercise that, a renewal hands arkd more
+// than it asks for, by giving the renewed output less value than the input.
 import {
   arkade,
   asset,
@@ -39,6 +41,8 @@ import { buildTx, refusedByCovenant, submit } from '../tx.js';
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
 const UNITS = 500n * 100_000_000n, SATS = 30_000;
+/** The offers' cap on a renewal's fee (the maker's default). */
+const MAX_FEE = 1_000n;
 
 let env: Env, usd: Awaited<ReturnType<typeof issueAsset>>;
 // Striker's tree-signer secret: its compressed key is pinned as cosigner, its x-only key is in the leaf.
@@ -57,8 +61,8 @@ const operator = () => ({
   key: unhex(env.info.signerPubkey).slice(-32),
   exitDelaySeconds: BigInt(env.info.unilateralExitDelay),
 });
-const offerWith = (renewWindow: bigint) =>
-  offerContract({ maker, epoch: 0n, asset: usd.assetId, striker: strikerKey, renewWindow }, operator());
+const offerWith = (renewWindow: bigint, maxFee = MAX_FEE) =>
+  offerContract({ maker, epoch: 0n, asset: usd.assetId, striker: strikerKey, renewWindow, maxFee }, operator());
 
 /** Rests sats and units on the offer (sent by the asset bank) and returns the coin. */
 async function rest(offer: OfferContract): Promise<VirtualCoin> {
@@ -170,7 +174,8 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
   // Each misuse fails its own check in the renew function (input 1; input 0 is the message input).
   const at = (what: string) => new RegExp(`input 1: failed to execute arkade script: .*${what}`);
   const cases: [string, Renewal, RegExp][] = [
-    ['value - 1', { output: { amount: BigInt(coin.value) - 1n } }, at('OP_TUNNEL .*does not preserve source value')],
+    // One sat more than the offer lets a renewal pay arkd: refused at the value check.
+    ['value - (maxFee + 1)', { output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }, at('OP_VERIFY position=66')],
     [
       'to another script',
       { output: { script: offerWith(86_400n).tree.pkScript } },
@@ -178,8 +183,8 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
     ],
     ['assets - 1', { output: { units: UNITS - 1n } }, at('OP_TUNNEL .*does not preserve source assets')],
     ['an onchain output', { onchain: [0] }, at('OP_EQUALVERIFY position=53')],
-    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=154')],
-    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_NOT position=181')],
+    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=164')],
+    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_NOT position=191')],
     // The proof's message input spends the same leaf, which needs Striker's key: nobody else can
     // register a renewal and so lock the offer out of fills until the batch ends.
     ['not signed by Striker', { signed: false }, /input 0 has no tapscript signatures/],
@@ -213,18 +218,20 @@ test('renew: the renew leaf cannot move the coin offchain', { timeout: 120_000 }
     }],
     [{ script: offer.tree.pkScript, amount: BigInt(coin.value), assets: [{ assetId: usd.assetId, amount: UNITS }] }],
   );
-  // Outside an intent proof there is no intent message: the first `requireRenewal` check fails.
+  // Outside an intent proof there is no intent message: the first intent check (`type`) fails.
   await refusedByCovenant(() => submit(env, built), 0, /OP_VERIFY position=14/);
 });
 
-test('renew: Striker renews the offer through a batch, arkd co-signing; the coin keeps script, value and assets', {
-  timeout: 300_000,
-}, async t => {
+/** Renews the offer's coin through a batch, the renewed output `fee` sats short of the input;
+ * checks the renewed coin keeps script and assets, holds `value - fee` and expires later. */
+async function renewsPaying(t: { diagnostic(m: string): void }, fee: bigint) {
   const offer = offerWith(7n * 86_400n);
   const coin = await rest(offer);
   const started = Date.now();
-  const commitment = await renewThroughBatch(await renewal(offer, coin));
-  t.diagnostic(`renewed in commitment ${commitment} after ${Date.now() - started} ms`);
+  const commitment = await renewThroughBatch(
+    await renewal(offer, coin, { output: { amount: BigInt(coin.value) - fee } }),
+  );
+  t.diagnostic(`renewed in commitment ${commitment} after ${Date.now() - started} ms, paying arkd ${fee} sats`);
   const renewed = await waitFor(
     async () =>
       (await coinsAt(env, offer.address('tark', operator().key)))
@@ -232,7 +239,7 @@ test('renew: Striker renews the offer through a batch, arkd co-signing; the coin
     'renewed coin',
     60_000,
   );
-  assert.equal(renewed.value, coin.value);
+  assert.equal(BigInt(renewed.value), BigInt(coin.value) - fee);
   assert.equal(assetOf(renewed, usd.assetId), UNITS);
   assert.ok(coin.expiresAt && renewed.expiresAt && renewed.expiresAt > coin.expiresAt, 'expiry moved out');
   assert.ok(
@@ -241,4 +248,14 @@ test('renew: Striker renews the offer through a batch, arkd co-signing; the coin
     ),
     'old coin spent',
   );
-});
+}
+
+test('renew: Striker renews the offer through a batch, arkd co-signing; the coin keeps script, value and assets', {
+  timeout: 300_000,
+}, t => renewsPaying(t, 0n));
+
+// arkd's fee is Σin − Σout of the intent, and it takes more than its fee program asks for: the
+// renewal leaves arkd `maxFee` sats although regtest's program charges this input nothing.
+test('renew: a renewal paying arkd up to maxFee settles; the coin keeps script and assets', {
+  timeout: 300_000,
+}, t => renewsPaying(t, MAX_FEE));

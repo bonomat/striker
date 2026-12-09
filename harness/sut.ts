@@ -8,11 +8,12 @@
 // line:
 //   wallets  { makers: [{ address }] }   one Ark address per maker, in config order, that the
 //                                        harness funds with `fund` (sats and asset units)
-//   ready    { solverPubkey, api?, makers: [{ pubkey, epoch, striker, renewWindow, offerAddress }] }
-//                                        quotes are live; each maker's liquidity rests at
+//   ready    { solverPubkey, api?, makers: [{ pubkey, epoch, striker, renewWindow, maxFee,
+//            offerAddress }]             quotes are live; each maker's liquidity rests at
 //                                        `offerAddress`, the offer contract (contracts/offer.ark)
 //                                        for that maker key, epoch, asset, Striker renew key
-//                                        (compressed hex) and renew window (seconds) under arkd's key;
+//                                        (compressed hex), renew window (seconds) and renewal fee
+//                                        cap (sats) under arkd's key;
 //                                        `api`, the base URL of the Striker API (docs/api.md), if
 //                                        the SUT serves it (the spike does not)
 //   log      { line }                    optional, shown on failure
@@ -38,6 +39,8 @@ export interface MakerConfig {
   minFill: string;
   /** Optional: seconds the maker's signed quote stands once its offer rests (default: an hour). */
   quoteTtlSecs?: string;
+  /** Optional: the offer's cap, in sats, on what a renewal may pay arkd (default: the maker's). */
+  maxFee?: string;
 }
 export interface LaunchConfig {
   arkUrl: string;
@@ -67,6 +70,7 @@ export interface MakerSpec {
   offerUnits: bigint;
   minFill?: bigint;
   quoteTtlSecs?: bigint;
+  maxFee?: bigint;
 }
 
 /** Launches the SUT with fresh keys, funds each maker's wallet, and waits until it is ready. */
@@ -98,6 +102,7 @@ export async function launch(
       offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) },
       minFill: String(m.minFill ?? 1n),
       ...(m.quoteTtlSecs === undefined ? {} : { quoteTtlSecs: String(m.quoteTtlSecs) }),
+      ...(m.maxFee === undefined ? {} : { maxFee: String(m.maxFee) }),
     })),
     ...(opts.malicious ? { malicious: opts.malicious } : {}),
   };
@@ -126,6 +131,7 @@ export async function launch(
         epoch: string;
         striker: string;
         renewWindow: string;
+        maxFee: string;
         offerAddress: string;
       }[]).map((m, i) => ({
         ...m,

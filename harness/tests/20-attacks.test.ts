@@ -46,6 +46,7 @@ before(async () => {
       asset: usd.assetId,
       striker: unhex(m.striker),
       renewWindow: BigInt(m.renewWindow),
+      maxFee: BigInt(m.maxFee),
     },
     { key: unhex(env.info.signerPubkey).slice(-32), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
   );

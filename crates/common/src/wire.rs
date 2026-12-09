@@ -113,10 +113,14 @@ pub struct BookOffer {
     pub quotes: Vec<BookQuote>,
 }
 
+/// Who renews the offer, from when, and the most sats a renewal may pay arkd as fee (the maker's
+/// `maxFee`, decimal sats).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BookRenew {
     pub striker: String,
     pub window: String,
+    pub max_fee: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

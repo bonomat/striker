@@ -385,6 +385,7 @@ test(
         asset: usd.assetId,
         striker: unhex(cheap.striker),
         renewWindow: BigInt(cheap.renewWindow),
+        maxFee: BigInt(cheap.maxFee),
       },
       { key: unhex(env.info.signerPubkey).slice(-32), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
     );

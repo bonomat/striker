@@ -58,16 +58,23 @@ pub struct QuoteTerms {
     pub asset: String,
 }
 
-/// Who may renew the offer, and from when (seconds before the coin's expiry).
+/// Who may renew the offer, from when, and at what cost.
 #[derive(Debug, Clone)]
 pub struct RenewTerms {
     /// Striker's tree-signer key: its x-only form signs the renew leaf, its compressed hex is
     /// the batch's only allowed cosigner.
     pub striker: PublicKey,
+    /// Seconds before the coin's expiry from which renewal opens.
     pub renew_window: i64,
+    /// The most sats a renewal may take from the coin as arkd's intent fee (the maker's choice,
+    /// per offer), at most [`MAX_FEE`].
+    pub max_fee: u64,
 }
 
 const MAX_U63: u64 = (1 << 63) - 1;
+/// Bitcoin's supply cap in sats: the largest `max_fee`, far below 2^63 so `out.value + maxFee`
+/// cannot overflow arkd's 64-bit script numbers.
+pub const MAX_FEE: u64 = 2_100_000_000_000_000;
 
 fn u64_le(v: u64) -> Result<[u8; 8], Error> {
     if v > MAX_U63 {
@@ -160,6 +167,10 @@ impl Offer {
         if renew.renew_window <= 0 {
             return Err(value_error("renew window must be positive".into()));
         }
+        let max_fee = i64::try_from(renew.max_fee)
+            .ok()
+            .filter(|_| renew.max_fee <= MAX_FEE)
+            .ok_or_else(|| value_error(format!("max fee out of range: {}", renew.max_fee)))?;
         let cosigner = renew.striker.to_string();
         let args = HashMap::from([
             ("maker", Value::Bytes(quote.maker.serialize().to_vec())),
@@ -178,6 +189,7 @@ impl Offer {
             ),
             ("cosigner", Value::Bytes(cosigner.as_bytes().to_vec())),
             ("renewWindow", Value::Int(renew.renew_window)),
+            ("maxFee", Value::Int(max_fee)),
         ]);
         let instance = Instance::new(offer_artifact(), &args, operator, network)?;
         Ok(Self {

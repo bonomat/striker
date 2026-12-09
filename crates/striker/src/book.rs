@@ -86,6 +86,7 @@ impl RestingOffer {
             renew: wire::BookRenew {
                 striker: self.offer.renew_terms.striker.to_string(),
                 window: self.offer.renew_terms.renew_window.to_string(),
+                max_fee: self.offer.renew_terms.max_fee.to_string(),
             },
             coin: wire::BookCoin {
                 txid: self.coin.txid.to_string(),

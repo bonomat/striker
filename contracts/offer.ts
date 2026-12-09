@@ -17,6 +17,9 @@ export const FILL_FN = ['sellBtc', 'buyBtc'] as const;
 export const QUOTE_TAG = 'striker/quote/v2';
 export const QUOTE_LENGTH = 40;
 const MAX_U63 = (1n << 63n) - 1n;
+/** Bitcoin's supply cap in sats: the largest `maxFee`, far below 2^63 so `out.value + maxFee`
+ * cannot overflow arkd's 64-bit script numbers. */
+export const MAX_FEE = 2_100_000_000_000_000n;
 
 export interface Quote {
   side: Side;
@@ -32,12 +35,14 @@ export interface QuoteTerms {
   epoch: bigint;
   asset: string;
 }
-/** Who may renew the offer, and from when: Striker's tree-signer key (33-byte compressed; its
- * x-only form signs the renew leaf, its hex is the batch's only allowed cosigner) and the number
- * of seconds before the coin's expiry from which renewal opens. */
+/** Who may renew the offer, from when, and at what cost: Striker's tree-signer key (33-byte
+ * compressed; its x-only form signs the renew leaf, its hex is the batch's only allowed cosigner),
+ * the number of seconds before the coin's expiry from which renewal opens, and the most sats a
+ * renewal may take from the coin as arkd's intent fee (the maker's choice, per offer). */
 export interface RenewTerms {
   striker: Uint8Array;
   renewWindow: bigint;
+  maxFee: bigint;
 }
 export interface OfferTerms extends QuoteTerms, RenewTerms {}
 
@@ -95,6 +100,7 @@ export interface OfferContract extends Instance, OfferTerms {
 export function offerContract(t: OfferTerms, operator: Operator): OfferContract {
   if (t.striker.length !== 33) throw new Error('striker key must be compressed (33 bytes)');
   if (t.renewWindow <= 0n) throw new RangeError('renew window must be positive');
+  if (t.maxFee < 0n || t.maxFee > MAX_FEE) throw new RangeError(`max fee out of range: ${t.maxFee}`);
   const cosigner = Buffer.from(t.striker).toString('hex');
   const inst = instantiate(OFFER_ARTIFACT, {
     maker: t.maker,
@@ -104,6 +110,7 @@ export function offerContract(t: OfferTerms, operator: Operator): OfferContract 
     striker: t.striker.slice(1),
     cosigner: new TextEncoder().encode(cosigner),
     renewWindow: t.renewWindow,
+    maxFee: t.maxFee,
   }, operator);
   return {
     ...inst,

@@ -53,6 +53,7 @@ export function offerVectors() {
     asset: hex(key(0x0c)) + '0100',
     striker: secp256k1.getPublicKey(key(0x0d), true),
     renewWindow: 43_200n,
+    maxFee: 0n,
   };
   const c = offerContract(terms, operator);
   const buyBtc: Quote = {
@@ -74,9 +75,11 @@ export function offerVectors() {
   // Group index 0x8000 is the first that needs three bytes as a script number (its top bit would
   // read as a sign in two), so the `.gidx` push must be minimal-encoded the same by both loaders.
   const high = { ...terms, asset: hex(key(0x0c)) + '0080' };
+  // A renewal that may pay arkd's fee: `maxFee` is pushed into the renew script (OP_0 when zero).
+  const feeCapped = { ...terms, maxFee: 1_000n };
   return {
     description:
-      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order. `highGroupIndex` is the same instance with only the asset changed.',
+      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order. `highGroupIndex` is the same instance with only the asset changed, `nonZeroMaxFee` with only maxFee changed.',
     inputs: {
       operatorKey: hex(operator.key),
       exitDelaySeconds: operator.exitDelaySeconds.toString(),
@@ -85,6 +88,7 @@ export function offerVectors() {
       asset: terms.asset,
       striker: hex(terms.striker),
       renewWindow: terms.renewWindow.toString(),
+      maxFee: terms.maxFee.toString(),
     },
     ...instanceVectors(terms, c, operator.key),
     quote: quoteVectors(terms, c, buyBtc, makerSecret),
@@ -92,6 +96,10 @@ export function offerVectors() {
     highGroupIndex: {
       asset: high.asset,
       ...instanceVectors(high, offerContract(high, operator), operator.key),
+    },
+    nonZeroMaxFee: {
+      maxFee: feeCapped.maxFee.toString(),
+      ...instanceVectors(feeCapped, offerContract(feeCapped, operator), operator.key),
     },
   };
 }

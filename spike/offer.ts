@@ -10,7 +10,7 @@ import { offerContract, type OfferContract, type RenewTerms } from '../contracts
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 
 /** Renew terms for spike offers that name no Striker: a fixed key, so the address is stable. */
-export const SPIKE_RENEW: RenewTerms = { striker: secp256k1.getPublicKey(new Uint8Array(32).fill(0x5e), true), renewWindow: 43_200n };
+export const SPIKE_RENEW: RenewTerms = { striker: secp256k1.getPublicKey(new Uint8Array(32).fill(0x5e), true), renewWindow: 43_200n, maxFee: 0n };
 import { arkdCovenantLeaf, coinsAt, covenantLeaf, exitLeaf, fundedWallet, issueDemoUsd, leafAt, ownerLeaf, submitToArkd, walletCoins, type Chain, type TestWallet } from './harness.js';
 
 type Ops = Parameters<typeof arkade.ArkadeScript.encode>[0];

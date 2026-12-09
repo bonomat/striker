@@ -31,6 +31,7 @@ use striker_contracts::offer::Offer;
 use striker_contracts::offer::Quote;
 use striker_contracts::offer::QuoteTerms;
 use striker_contracts::offer::RenewTerms;
+use striker_contracts::offer::MAX_FEE;
 use striker_contracts::Operator;
 
 fn invalid(m: impl Into<String>) -> Rejection {
@@ -67,6 +68,11 @@ pub fn verify_submission(
     if sub.renew.window != RENEW_WINDOW.to_string() {
         return Err(invalid(format!("renew.window must be {RENEW_WINDOW}")));
     }
+    // The maker's cap on what a renewal may pay arkd; the covenant enforces it, Striker only
+    // needs it to derive the address.
+    let max_fee = parse_amount(&sub.renew.max_fee)
+        .filter(|f| *f <= MAX_FEE)
+        .ok_or_else(|| invalid(format!("renew.maxFee: not an amount up to {MAX_FEE}")))?;
     let q = &sub.quote;
     if q.side != SIDE.function() {
         return Err(reject(
@@ -116,6 +122,7 @@ pub fn verify_submission(
         RenewTerms {
             striker: *striker,
             renew_window: RENEW_WINDOW,
+            max_fee,
         },
         operator,
         network,

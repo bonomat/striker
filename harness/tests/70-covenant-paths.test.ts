@@ -64,7 +64,7 @@ const CHECK = { expiry: 167, floor: 192, minFill: 209, price: { [SELL_BTC]: 241,
 const operatorKey = () => unhex(env.info.signerPubkey).slice(-32);
 const offerAt = (epoch: bigint) =>
   offerContract(
-    { maker, epoch, asset: usd.assetId, striker: strikerKey, renewWindow: 86_400n },
+    { maker, epoch, asset: usd.assetId, striker: strikerKey, renewWindow: 86_400n, maxFee: 0n },
     { key: operatorKey(), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
   );
 const addressOf = (o: OfferContract) => o.address('tark', operatorKey());
