@@ -67,7 +67,7 @@ pub struct Config {
 
 /// Striker's state shared by the API and the round engine.
 pub struct Striker {
-    pub client: ark_rest::Client,
+    pub client: ark_grpc::Client,
     pub indexer: crate::indexer::Indexer,
     pub info: Info,
     pub keypair: Keypair,

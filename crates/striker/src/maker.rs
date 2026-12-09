@@ -134,7 +134,7 @@ impl Maker {
     /// Moves `spec.sats` and `spec.units` from the wallet into `offer` and signs the quote.
     pub async fn rest(
         &self,
-        client: &ark_rest::Client,
+        client: &ark_grpc::Client,
         info: &Info,
         offer: Offer,
         spec: &OfferSpec,

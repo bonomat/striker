@@ -1,4 +1,4 @@
-//! Helpers around arkd (via `ark-rest`) and Arkade transactions shared by the maker wallet and the
+//! Helpers around arkd (via `ark-grpc`) and Arkade transactions shared by the maker wallet and the
 //! round engine.
 
 use crate::error::Context;
@@ -155,10 +155,19 @@ pub fn take_signature(ours: &mut Psbt, from: &Psbt, i: usize, key: &XOnlyPublicK
     Ok(())
 }
 
+/// Connects to arkd over gRPC and fetches its info, whose digest guards every later request.
+/// The client is cheap to clone; clones share the connection and the digest.
+pub async fn connect(ark_url: &str) -> Result<(ark_grpc::Client, Info)> {
+    let mut client = ark_grpc::Client::new(ark_url.to_string());
+    client.connect().await.context("arkd connect")?;
+    let info = client.get_info().await.context("arkd info")?;
+    Ok((client, info))
+}
+
 /// Submits a fully signed (but for arkd) ark tx and its checkpoints, and finalizes it unless arkd
 /// already did in one shot. Returns the ark txid.
 pub async fn submit_and_finalize(
-    client: &ark_rest::Client,
+    client: &ark_grpc::Client,
     ark_tx: Psbt,
     checkpoints: Vec<Psbt>,
 ) -> Result<Txid> {
@@ -186,7 +195,7 @@ pub async fn submit_and_finalize(
 /// The transactions that created `outpoints`, for the `prevarktx` PSBT field arkd's script
 /// engine reads. Best effort: a txid the indexer does not know is left out.
 pub async fn prev_txs(
-    client: &ark_rest::Client,
+    client: &ark_grpc::Client,
     outpoints: &[OutPoint],
 ) -> Result<HashMap<Txid, Transaction>> {
     let mut txids: Vec<String> = outpoints.iter().map(|o| o.txid.to_string()).collect();

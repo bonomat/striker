@@ -104,10 +104,9 @@ async fn run() -> Result<()> {
         .context("usage: striker-sut '<LaunchConfig JSON>'")?;
     let cfg: LaunchConfig = serde_json::from_str(&arg).context("launch config")?;
 
-    let client = ark_rest::Client::new(cfg.ark_url.clone()).context("arkd client")?;
-    let info = client.get_info().await.context("arkd info")?;
+    let (client, info) = striker::ark::connect(&cfg.ark_url).await?;
     let striker_key = keypair(&cfg.striker.secret_hex)?;
-    let indexer = Indexer::connect(&cfg.ark_url).await?;
+    let indexer = Indexer::new(client.clone());
 
     let makers = cfg
         .makers
@@ -151,7 +150,7 @@ async fn run() -> Result<()> {
     let (replies_tx, replies_rx) = mpsc::unbounded_channel();
     let log_lock = Mutex::new(());
     let striker = Arc::new(Striker {
-        client: ark_rest::Client::new(cfg.ark_url.clone()).context("arkd client")?,
+        client: client.clone(),
         indexer,
         info: info.clone(),
         keypair: striker_key,
@@ -174,8 +173,6 @@ async fn run() -> Result<()> {
             emit("log", json!({ "line": line }));
         }),
     });
-    // The second client's digest must be set too (its requests are guarded by it).
-    striker.client.get_info().await.context("arkd info")?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

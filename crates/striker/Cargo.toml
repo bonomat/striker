@@ -7,7 +7,7 @@ description = "Striker: batches many takers against many makers' offer covenants
 
 [dependencies]
 ark-core.workspace = true
-ark-rest.workspace = true
+ark-grpc.workspace = true
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 bitcoin = { version = "=0.32.102", features = ["base64", "rand-std"] }
 chacha20 = "=0.10.2"

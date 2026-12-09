@@ -8,11 +8,11 @@ license = "MIT"
 publish = false
 
 # arkade-os/rust-sdk master: picks up #305 (no witness_script on Taproot inputs), #311 (every
-# Arkade opcode name) and #312 (64-bit asset amounts in ark-rest) before a release.
-# All three crates must stay on the same commit (AGENTS.md).
+# Arkade opcode name) and #312 before a release. ark-grpc without its default TLS feature: TLS
+# to arkd goes through nginx (no rustls in the binary). All crates stay on one commit (AGENTS.md).
 [workspace.dependencies]
 ark-core = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
-ark-rest = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
+ark-grpc = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e", default-features = false }
 ark-script = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
 
 [workspace.lints.clippy]

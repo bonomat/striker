@@ -114,7 +114,7 @@ pub struct Terms<'a> {
 
 /// Validates an authenticated order's terms and resolves its coins on the indexer.
 pub async fn validate(
-    client: &ark_rest::Client,
+    client: &ark_grpc::Client,
     indexer: &Indexer,
     terms: &Terms<'_>,
     order: wire::Order,
@@ -217,7 +217,7 @@ pub async fn validate(
 }
 
 async fn resolve_coins(
-    client: &ark_rest::Client,
+    client: &ark_grpc::Client,
     indexer: &Indexer,
     info: &Info,
     coins: &[wire::OrderCoin],
