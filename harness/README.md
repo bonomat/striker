@@ -62,8 +62,23 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | Taker A and Taker B at once against one maker, in one transaction                                           | passes                                      |
 | Two makers: Taker B fills at the better price                                                               | passes                                      |
 | A taker that never signs is dropped; the round settles without it                                           | passes                                      |
+| **70 Covenant paths** (the harness holds the maker key and builds the offers; no SUT)                       |                                             |
+| sellBtc fills a pure-sats offer (no units of the asset), then change that holds some                        | passes                                      |
+| sellBtc: one unit under the price; below `min_fill`; below the floor; an expired quote                      | refused: each at its own `OP_VERIFY`        |
+| sellBtc: a quote signed for the sellUsd side                                                                | refused: `OP_CHECKSIGFROMSTACK`             |
+| sellBtc: change sent elsewhere, or at another output index                                                  | refused: `OP_TUNNEL` (script not preserved) |
+| sellBtc: two coins of one offer counting one change output                                                  | refused on input 1                          |
+| sellUsd with `sold × rate_num` > 2^64: one sat short refused, exact fill settles                            | passes                                      |
+| Owner leaf: the maker withdraws with arkd co-signing; without the maker's signature                         | passes; refused                             |
+| **Exit** (`npm run harness:exit`, [slow/exit.test.ts](./slow/exit.test.ts): ~30 min of wall clock)          |                                             |
+| An offer coin unrolled to L1; the exit leaf refused before the delay, spent by the maker alone after it     | passes                                      |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
+
+The exit test is not part of `npm run harness`: the exit delay is BIP68 time (1536 s), judged by
+the median time of past blocks, so it waits in real time and mines a block a minute. On a shared
+stack run it as `HARNESS_LOCK=/tmp/striker-harness.lock npm run harness:exit` (not under an outer
+`flock`): it then holds the lock only while it broadcasts and mines.
 
 Next: the SDK's refusals of a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`);
 end to end once the Rust Striker has a test flag for them. Unhappy Taker A paths (a deposit below
