@@ -19,14 +19,14 @@ use std::time::Duration;
 use striker::book::RestingOffer;
 use striker::error::Context;
 use striker::indexer::Indexer;
-use striker::maker::Maker;
-use striker::maker::OfferSpec;
-use striker::maker::RENEW_WINDOW;
 use striker::round::Config;
 use striker::round::State;
 use striker::round::Striker;
 use striker::wire::parse_amount;
 use striker::Result;
+use striker_maker::wallet::Maker;
+use striker_maker::wallet::OfferSpec;
+use striker_maker::wallet::RENEW_WINDOW;
 use tokio::sync::mpsc;
 
 #[derive(Deserialize)]
@@ -144,7 +144,18 @@ async fn run() -> Result<()> {
             )
             .await?;
         let offer = maker.offer(&info, spec.asset, 0, striker_key.public_key())?;
-        offers.push(maker.rest(&client, &info, offer, &spec, &coins).await?);
+        let r = maker.rest(&client, &info, offer, &spec, &coins).await?;
+        offers.push(RestingOffer {
+            offer: r.offer,
+            asset: r.asset,
+            quote: r.quote,
+            message: r.message,
+            signature: r.signature,
+            coin: r.coin,
+            sats: r.sats,
+            units: r.units,
+            prev_tx: r.prev_tx,
+        });
     }
 
     let (replies_tx, replies_rx) = mpsc::unbounded_channel();

@@ -1332,10 +1332,23 @@ dependencies = [
  "hex",
  "serde",
  "serde_json",
+ "striker-common",
  "striker-contracts",
- "thiserror 1.0.69",
+ "striker-maker",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "striker-common"
+version = "0.1.0"
+dependencies = [
+ "ark-core",
+ "ark-grpc",
+ "bitcoin",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -1349,6 +1362,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "striker-maker"
+version = "0.1.0"
+dependencies = [
+ "ark-core",
+ "ark-grpc",
+ "bitcoin",
+ "striker-common",
+ "striker-contracts",
+ "tokio",
 ]
 
 [[package]]

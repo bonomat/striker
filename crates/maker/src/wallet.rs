@@ -1,14 +1,8 @@
 //! A maker: a plain Ark wallet that moves its liquidity into an offer covenant and signs a quote
-//! for it. Runs in-process with Striker in the harness SUT.
+//! for it.
 
-use crate::ark;
-use crate::book::RestingOffer;
-use crate::book::SIDE;
-use crate::error::Context;
-use crate::indexer::Coin;
-use crate::indexer::Indexer;
-use crate::indexer::Query;
-use crate::Result;
+use crate::Resting;
+use crate::SIDE;
 use ark_core::asset::AssetId;
 use ark_core::send::build_asset_send_transactions;
 use ark_core::send::sign_ark_transaction;
@@ -25,6 +19,12 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::Amount;
 use bitcoin::OutPoint;
 use std::time::Duration;
+use striker_common::ark;
+use striker_common::error::Context;
+use striker_common::indexer::Coin;
+use striker_common::indexer::Indexer;
+use striker_common::indexer::Query;
+use striker_common::Result;
 use striker_contracts::offer::sign_quote;
 use striker_contracts::offer::Offer;
 use striker_contracts::offer::Quote;
@@ -96,7 +96,7 @@ impl Maker {
                 return Ok(coins);
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(crate::Error(format!(
+                return Err(striker_common::Error(format!(
                     "maker funding: {have_sats}/{sats} sats, {have_units}/{units} units"
                 )));
             }
@@ -139,7 +139,7 @@ impl Maker {
         offer: Offer,
         spec: &OfferSpec,
         coins: &[Coin],
-    ) -> Result<RestingOffer> {
+    ) -> Result<Resting> {
         let (forfeit, control) = self.wallet.forfeit_spend_info().context("forfeit leaf")?;
         let inputs: Vec<VtxoInput> = coins
             .iter()
@@ -188,7 +188,7 @@ impl Maker {
         let aux: [u8; 32] = rand_aux();
         let (message, signature) =
             sign_quote(&offer.quote_terms, &quote, &self.keypair, &aux).context("sign quote")?;
-        Ok(RestingOffer {
+        Ok(Resting {
             offer,
             asset: spec.asset,
             quote,

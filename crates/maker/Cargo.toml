@@ -1,0 +1,17 @@
+[package]
+name = "striker-maker"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "A Striker maker: rests liquidity in offer covenants (contracts/offer.ark) and keeps signed quotes on them"
+
+[dependencies]
+ark-core.workspace = true
+ark-grpc.workspace = true
+bitcoin = { version = "=0.32.102", features = ["base64", "rand-std"] }
+striker-common = { path = "../common" }
+striker-contracts = { path = "../contracts" }
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[lints]
+workspace = true
