@@ -8,8 +8,9 @@
 //   4. Striker sees the deposit and settles one Arkade tx: deposit + maker offer → client, maker, fee
 //
 // Twice: with the client pinned to the separate emulator (asset-swap-directed-nonce, as Ark Labs'
-// own e2e runs it), and on the client's defaults (asset-swap-directed-nonce-v2, arkd co-signs, as
-// the mutinynet wallet runs it). The second needs arkd ≥ 0.9.27 and an arkd-cosigned maker offer.
+// own e2e and their wallet run it today), and on the client's defaults (asset-swap-directed-nonce-v2,
+// arkd co-signs, what their wallet moves to once it drops the pin). The second needs arkd ≥ 0.9.27
+// and an arkd-cosigned maker offer.
 //
 // Needs the regtest stack (`npm run regtest -- start`) and a Nostr relay at STRIKER_RELAY
 // (default ws://127.0.0.1:7777). With no relay there, the test starts strfry in Docker.
@@ -121,7 +122,7 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
     relays: [RELAY], solverPubkey, wantAsset: usd, amount: want.toString(),
     maxFromAmount: (pay + fee + carrier).toString(), needSats,
     // Pinned: their own e2e does this to get emulator-cosigned covenants. Unpinned: the client's
-    // default, arkd's own key, which is what the mutinynet wallet uses (nonce-v2 first).
+    // default, arkd's own key (nonce-v2 first); their wallet uses it once it drops the emulator pin.
     ...(pinEmulator && { emulatorPubkey: '02' + hex(chain.emulatorKey) }),
   });
 
@@ -188,7 +189,7 @@ test('Ark Labs\' Intents client trades against a Striker maker through Striker, 
   await t.test('client pinned to the emulator: asset-swap-directed-nonce, settled through the emulator', () =>
     trade(viaEmulator, 121, true, 'asset-swap-directed-nonce'));
 
-  await t.test('client on its defaults (as the mutinynet wallet): asset-swap-directed-nonce-v2, settled by arkd alone', async () =>
+  await t.test('client on its defaults (arkd as co-signer): asset-swap-directed-nonce-v2, settled by arkd alone', async () =>
     trade(await market('arkd', 124), 125, false, 'asset-swap-directed-nonce-v2'));
 
   // One offer coin with Fill leaves for both co-signers: the same liquidity serves a mainnet-style

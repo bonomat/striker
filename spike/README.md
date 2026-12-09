@@ -92,9 +92,12 @@ The relay is stock strfry 1.0.4 in Docker (the test starts it if nothing listens
   arkd's own key, tweaked by the script, instead of server + a separate emulator. arkd ≥ 0.9.27
   runs Arkade Script in its signer (arkd #127, released 2026-11-30); the pinned arkade-regtest
   still ships v0.9.25, so `.env.regtest` overrides the arkd, signer and wallet images.
-- **It is the version real wallets ask for.** Their client lists nonce-v2 first whenever the
-  co-signer is arkd's own key, which is its default. The mutinynet wallet deliberately leaves the
-  emulator override unset there; only Ark Labs' own e2e pins the separate emulator.
+- **It is the version real wallets are moving to.** Their client lists nonce-v2 first whenever the
+  co-signer is arkd's own key, which is its default. As of 2026-12-09 their wallet (`main`,
+  `src/lib/constants.ts`) still pins the separate emulator for swaps on mainnet and mutinynet;
+  intent-solver v0.8.0 already serves nonce-v2, and ts-sdk #1359 removes the emulator-era versions
+  once the wallet drops the pin. (An earlier note here said the mutinynet wallet runs unpinned: that
+  came from the deployed bundle and is wrong for the wallet's swaps.)
 - **A nonce-v2 deposit cannot share a tx with an emulator-signed input, by either route.** Through
   the emulator: it demands arkd's tweaked-key signature up front (`checkpoint 0: missing signature
   for <server⊕script>`). Straight to arkd: arkd has no emulator signature for the other input. So a
@@ -109,8 +112,9 @@ The relay is stock strfry 1.0.4 in Docker (the test starts it if nothing listens
 - End to end (`70-intents-rfq.test.ts`), their client on its defaults quotes nonce-v2 from Striker,
   funds, and Striker settles it with arkd alone. Striker serves the versions its maker's offer can
   settle with: nonce-v2 for an arkd-cosigned offer, nonce/directed for an emulator-cosigned one.
-- **One offer serves both kinds of client.** The mainnet wallet pins the separate emulator (it gets
-  nonce or directed); the mutinynet wallet and the client's defaults use arkd (nonce-v2). Rather than
+- **One offer serves both kinds of client.** Their wallet pins the separate emulator today (it gets
+  nonce or directed); the client's defaults use arkd (nonce-v2). Historical: Striker's rewrite is
+  nonce-v2/arkd only (`AGENTS.md`). Rather than
   split a maker's liquidity across two offers, `offerTree(…, 'both')` adds a second pair of Fill
   leaves co-signed by arkd: `[sellBtc, sellUsd, owner, exit, arkdSellBtc, arkdSellUsd]`. Same
   scripts, so the same signed quote and price checks apply. The solver serves every version from that
