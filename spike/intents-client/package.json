@@ -1,0 +1,10 @@
+{
+  "name": "striker-spike-intents-client",
+  "private": true,
+  "type": "module",
+  "description": "Ark Labs' own Intents client stack, isolated from Striker's SDK pin. Driven by spike/70-intents-rfq.test.ts.",
+  "dependencies": {
+    "@arkade-os/swap": "0.1.22",
+    "@arkade-os/sdk": "0.5.20"
+  }
+}

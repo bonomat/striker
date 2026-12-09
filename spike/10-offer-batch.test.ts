@@ -27,7 +27,9 @@ test('offer covenant: batching, index pairing, size limit', { timeout: 900_000 }
     const short = 50_000n * USD - await usdBalance(w);
     if (short > 0n) await makerA.wallet.send({ address: w.address, amount: 1_000, assets: [{ assetId: usd, amount: short }] });
   }
-  const usdCoin = async (w: typeof taker1) => waitFor(async () => (await walletCoins(chain, w)).find(v => usdOf(v, usd) > 0n), 'USD coin');
+  // The largest USD coin: after reruns the USD is spread over many small coins, and the first one
+  // found may not cover the payments below.
+  const usdCoin = async (w: typeof taker1) => waitFor(async () => (await walletCoins(chain, w)).filter(v => usdOf(v, usd) > 0n).sort((a, b) => Number(usdOf(b, usd) - usdOf(a, usd)))[0], 'USD coin');
   const satsCoins = async (w: typeof taker1, n: number, min = 1_000) =>
     waitFor(async () => { const c = (await walletCoins(chain, w)).filter(v => v.value >= min); return c.length >= n ? c.slice(0, n) : undefined; }, `${n} coins >= ${min} sats`);
 

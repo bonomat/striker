@@ -3,11 +3,12 @@
 // expiry be used after it?
 //   - offchain, emulator is the finalizer ([server, emulator] leaf): no. The
 //     emulator submits to arkd and finalizes inside the same SubmitTx call.
-//   - offchain, emulator is NOT the last signer ([server, emulator, user]): yes.
-//     The emulator returns its signatures and the user submits to arkd later.
-//   - batch intent: yes. SubmitIntent returns the signed proof to the caller;
-//     arkd accepts it until its expire_at (0 = never) and SubmitFinalization
-//     signs the forfeit without re-running the script.
+//   - offchain, emulator is NOT the last signer ([server, emulator, user]): on
+//     arkd v0.9.25 yes (the user submitted the emulator's signatures later); on
+//     v0.9.27 no: arkd re-runs the script on submit and refuses.
+//   - batch intent: on v0.9.25 yes (arkd accepted a held proof until its
+//     expire_at and never re-ran the script); on v0.9.27 no, refused at
+//     registration.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { attachPrevArkTxs, Transaction, VtxoScript, type VirtualCoin } from '@arkade-os/sdk';
@@ -66,16 +67,16 @@ test('late submission: CHECKTIME expiry vs held emulator signatures', { timeout:
   await refused(() => submitSpend(chain, [{ coin: lateCoin, tree, script }], [{ script: alice.pkScript, amount: 10_000n }]));
   await refused(() => emulatorSignedIntent(chain, lateIntentCoin, tree, script, intentOutputs, registerMessage(cosigner)));
 
-  // After expiry: the held non-finalizer signatures are accepted by arkd.
-  const lateTxid = await submitHeldToArkd(chain, heldSigs, bob.identity);
-  t.diagnostic(`late offchain tx accepted by arkd ${now() - expiry} s after expiry: ${lateTxid}`);
-  await waitFor(async () => (await unspent(chain, held3, heldCoin)) ? undefined : true, 'held coin spent');
+  // After expiry: arkd ≥ 0.9.27 re-runs the Arkade script on submit, so signatures the emulator
+  // gave before expiry no longer carry the spend (on v0.9.25 arkd accepted them).
+  await refused(() => submitHeldToArkd(chain, heldSigs, bob.identity), /OP_NOT/);
+  assert.ok(await unspent(chain, held3, heldCoin), 'held coin stays unspent');
+  t.diagnostic(`late offchain tx refused by arkd itself ${now() - expiry} s after expiry`);
 
-  // After expiry: the held intent registers and settles in a batch.
-  const commitment = await settleIntent(chain, heldIntent, intentCoin, tree, script, session,
-    [{ address: alice.address, amount: 9_800 }]);
-  t.diagnostic(`late intent settled ${now() - expiry} s after expiry in commitment ${commitment}`);
-  assert.ok(!(await unspent(chain, tree, intentCoin)), 'expired covenant coin was spent by the held intent');
+  // After expiry: the held intent proof is refused at registration the same way.
+  await refused(() => settleIntent(chain, heldIntent, intentCoin, tree, script, session,
+    [{ address: alice.address, amount: 9_800 }]));
+  assert.ok(await unspent(chain, tree, intentCoin), 'expired covenant coin stays unspent');
 });
 
 test('late submission fix, part 1: an intent gate makes SubmitIntent refuse (not enough alone, see below)', { timeout: 180_000 }, async t => {
@@ -94,7 +95,7 @@ test('late submission fix, part 1: an intent gate makes SubmitIntent refuse (not
   await submitSpend(chain, [{ coin: b, tree, script }], [{ script: carol.pkScript, amount: 10_000n }]);
 });
 
-test('late submission via the on-chain endpoint: an intent-only gate is not enough; OP_PUSHEXPIRY closes it', { timeout: 300_000 }, async t => {
+test('late submission via the on-chain endpoint: arkd ≥ 0.9.27 refuses the held proof; OP_PUSHEXPIRY also closes it', { timeout: 300_000 }, async t => {
   t.after(disposeWallets);
   const chain = await connect();
   const dave = await fundedWallet(chain, 43, 100_000);
@@ -112,9 +113,10 @@ test('late submission via the on-chain endpoint: an intent-only gate is not enou
   const held = await onchainSignedIntent(chain, coin, weakTree, weak, outs, message);
   t.diagnostic('SubmitOnchainTx co-signed the intent proof that SubmitIntent refused');
   await new Promise(r => setTimeout(r, (expiry - now() + 2) * 1000));
-  const commitment = await settleIntent(chain, held, coin, weakTree, weak, session, [{ address: dave.address, amount: 10_000 }]);
-  t.diagnostic(`held on-chain-signed intent settled ${now() - expiry} s after expiry in ${commitment}`);
-  assert.ok(!(await unspent(chain, weakTree, coin)), 'the intent-only gate was bypassed');
+  // arkd ≥ 0.9.27 re-runs the script when the held proof registers, so it is refused after expiry
+  // (on v0.9.25 it settled in a batch: the intent-only gate was bypassed).
+  await refused(() => settleIntent(chain, held, coin, weakTree, weak, session, [{ address: dave.address, amount: 10_000 }]), /OP_VERIFY/);
+  assert.ok(await unspent(chain, weakTree, coin), 'the held proof did not spend the coin');
 
   // OP_PUSHEXPIRY gate: the on-chain endpoint has no VTXO expiry and refuses; intents refuse; offchain works.
   const strong = beforeExpiryGated(now() + 3600);

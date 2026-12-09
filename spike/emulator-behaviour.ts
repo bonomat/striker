@@ -107,13 +107,16 @@ export async function settleIntent(chain: Chain, signed: { proof: string; messag
   const first = stream.next();
   void first.catch(() => {});
   const primed = (async function* () { const f = await first; if (!f.done) yield f.value; yield* stream; })();
-  const intentId = await chain.ark.registerIntent(signed);
-  // The covenant leaf has no user key (signer `undefined`); the emulator signs the forfeit.
-  const handler = arkade.createArkadeBatchHandler(intentId,
-    [{ ...coin, tapTree: tree.encode(), forfeitTapLeafScript: leaf, proofTapLeafScript: leaf, arkadeScriptBytes: script }],
-    undefined, signed.proof, signed.message, session, chain.ark, chain.emulator, networks.regtest, recipients);
-  try { return await Batch.join(primed, handler, { abortController }); }
-  finally { abortController.abort(); }
+  // Abort the stream on every path: a refused registration otherwise leaves it open and the
+  // process never exits.
+  try {
+    const intentId = await chain.ark.registerIntent(signed);
+    // The covenant leaf has no user key (signer `undefined`); the emulator signs the forfeit.
+    const handler = arkade.createArkadeBatchHandler(intentId,
+      [{ ...coin, tapTree: tree.encode(), forfeitTapLeafScript: leaf, proofTapLeafScript: leaf, arkadeScriptBytes: script }],
+      undefined, signed.proof, signed.message, session, chain.ark, chain.emulator, networks.regtest, recipients);
+    return await Batch.join(primed, handler, { abortController });
+  } finally { abortController.abort(); }
 }
 
 /** A covenant leaf where the emulator is NOT the last signer: [server, emulator(script), user]. */
