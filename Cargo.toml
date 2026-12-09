@@ -7,13 +7,13 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# arkade-os/rust-sdk master: picks up #305 (no witness_script on Taproot inputs) and #311 (every
-# Arkade opcode name) before a release.
+# arkade-os/rust-sdk master: picks up #305 (no witness_script on Taproot inputs), #311 (every
+# Arkade opcode name) and #312 (64-bit asset amounts in ark-rest) before a release.
 # All three crates must stay on the same commit (AGENTS.md).
 [workspace.dependencies]
-ark-core = { git = "https://github.com/arkade-os/rust-sdk", rev = "ddc88a25ded78d7493a06a9af916180565754c50" }
-ark-rest = { git = "https://github.com/arkade-os/rust-sdk", rev = "ddc88a25ded78d7493a06a9af916180565754c50" }
-ark-script = { git = "https://github.com/arkade-os/rust-sdk", rev = "ddc88a25ded78d7493a06a9af916180565754c50" }
+ark-core = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
+ark-rest = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
+ark-script = { git = "https://github.com/arkade-os/rust-sdk", rev = "3c697a8e873d220bad388d169ad36eb9757e379e" }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

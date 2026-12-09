@@ -107,7 +107,7 @@ async fn run() -> Result<()> {
     let client = ark_rest::Client::new(cfg.ark_url.clone()).context("arkd client")?;
     let info = client.get_info().await.context("arkd info")?;
     let striker_key = keypair(&cfg.striker.secret_hex)?;
-    let indexer = Indexer::new(&cfg.ark_url);
+    let indexer = Indexer::connect(&cfg.ark_url).await?;
 
     let makers = cfg
         .makers

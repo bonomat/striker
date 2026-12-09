@@ -348,7 +348,7 @@ impl Striker {
     /// Looks for deposits to live quotes; a funded one goes to the next round.
     async fn watch_deposits(&self) -> Result<()> {
         let now = now_secs();
-        let scripts: Vec<ScriptBuf> = {
+        let addresses: Vec<ark_core::ArkAddress> = {
             let mut st = lock(&self.state);
             // A quote nobody funded in time releases its reservation (with a grace period for
             // arkd's clock and the indexer's lag).
@@ -360,13 +360,13 @@ impl Striker {
             st.swaps
                 .values()
                 .filter(|s| s.state == SwapState::Quoted)
-                .map(|s| s.script.clone())
+                .map(|s| s.deposit.instance.address())
                 .collect()
         };
-        if scripts.is_empty() {
+        if addresses.is_empty() {
             return Ok(());
         }
-        let coins = self.indexer.vtxos(Query::Scripts(&scripts)).await?;
+        let coins = self.indexer.vtxos(Query::Addresses(&addresses)).await?;
         let coins: Vec<_> = coins
             .into_iter()
             .filter(|c| !c.is_spent && !c.is_swept && !c.is_unrolled)
@@ -389,7 +389,7 @@ impl Striker {
             };
             let id = s.rfq_id[..8].to_string();
             let sats = c.amount.to_sat();
-            let fate = if c.created_at > s.valid_until {
+            let fate = if u64::try_from(c.created_at).unwrap_or(0) > s.valid_until {
                 Err("funded after valid_until".to_string())
             } else if sats < s.from_amount {
                 Err(format!(

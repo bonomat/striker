@@ -70,9 +70,7 @@ impl Maker {
     }
 
     async fn coins(&self, indexer: &Indexer) -> Result<Vec<Coin>> {
-        indexer
-            .vtxos(Query::Scripts(&[self.wallet.script_pubkey()]))
-            .await
+        indexer.vtxos(Query::Addresses(&[self.address()])).await
     }
 
     /// Waits until the wallet holds `sats` and `units` of `asset`.
