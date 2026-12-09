@@ -62,9 +62,13 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | Taker A and Taker B at once against one maker, in one transaction                                           | passes                                      |
 | Two makers: Taker B fills at the better price                                                               | passes                                      |
 | A taker that never signs is dropped; the round settles without it                                           | passes                                      |
+| **60 Malicious Striker** (the SUT's test-only `malicious` flag, [sut.ts](./sut.ts); Taker B via the SDK)    |                                             |
+| Underpays the asset 10 %; change 1 000 sats short; payout redirected to Striker; no taker output            | the SDK refuses; coin unspent; then honest  |
+| Control per mode: a taker that signs without checking is shortchanged by arkd                               | passes (the attack is real)                 |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
-Next: the SDK's refusals of a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`);
-end to end once the Rust Striker has a test flag for them. Unhappy Taker A paths (a deposit below
+The SDK's refusals of a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`) and end
+to end (60) through the `malicious` launch flag, which only the SUT built with the test-only cargo
+feature `misbehave` accepts (`npm run harness` builds it so). Next: unhappy Taker A paths (a deposit below
 the quote or after `valid_until`, a lapsed quote) are handled by the solver but not yet scenarios.

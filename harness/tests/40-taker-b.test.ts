@@ -1,7 +1,8 @@
 // Taker B (our TypeScript taker SDK over the Striker API, docs/api.md) against the system under
 // test, alone and together with Taker A. Outcomes are checked on arkd's indexer. Runs against the
 // Rust Striker (crates/striker) unless STRIKER_SUT says otherwise; the spike serves no API.
-// The SDK's refusals of a malicious Striker are covered offline in sdk/ts/test/check.test.ts.
+// The SDK's refusals of a malicious Striker: offline in sdk/ts/test/check.test.ts, end to end in
+// 60-malicious-striker.test.ts.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { BTC } from '../../sdk/ts/src/index.js';
@@ -79,7 +80,11 @@ test(
   async () => {
     const s = await sut([maker()]);
     const offer = s.makers[0]!.offerAddress;
-    const before = await holdings(env, offer, usd.assetId);
+    // `ready` can come before the indexer lists the resting offer.
+    const before = await waitFor(async () => {
+      const h = await holdings(env, offer, usd.assetId);
+      return h.asset > 0n ? h : undefined;
+    }, 'the resting offer');
     const r = await buyUsd(s.api);
     const after = await waitFor(async () => {
       const h = await holdings(env, offer, usd.assetId);
