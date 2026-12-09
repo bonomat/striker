@@ -158,17 +158,6 @@ fn flatten(artifact: &Artifact, args: &HashMap<&str, Value>) -> Result<HashMap<S
     Ok(out)
 }
 
-/// Opcode names `ark-script` 0.13 does not resolve yet: four Arkade opcodes, and the long names
-/// of CLTV/CSV (the `bitcoin` crate prints them short). TODO: add them upstream and drop this.
-const MISSING_OPCODES: &[(&str, u8)] = &[
-    ("CHECKLOCKTIMEVERIFY", 0xb1),
-    ("CHECKSEQUENCEVERIFY", 0xb2),
-    ("PUSHEXPIRY", 0xdb),
-    ("CHECKTIME", 0xdc),
-    ("TUNNEL", 0xf7),
-    ("INSPECTINTENTMESSAGE", 0xf8),
-];
-
 fn token_op(token: &str, resolve: &mut dyn FnMut(&str) -> Result<Op, Error>) -> Result<Op, Error> {
     if let Some(p) = token.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
         return resolve(p);
@@ -176,9 +165,6 @@ fn token_op(token: &str, resolve: &mut dyn FnMut(&str) -> Result<Op, Error>) -> 
     if let Some(rest) = token.strip_prefix("OP_") {
         if let Ok(n) = rest.parse::<i64>() {
             return Ok(Op::Num(n));
-        }
-        if let Some((_, b)) = MISSING_OPCODES.iter().find(|(n, _)| *n == rest) {
-            return Ok(Op::Code(*b));
         }
         return ark_script::opcode_from_name(token)
             .map(Op::Code)

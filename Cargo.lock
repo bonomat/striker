@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "ark-core"
 version = "0.13.0"
-source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=ddc88a25ded78d7493a06a9af916180565754c50#ddc88a25ded78d7493a06a9af916180565754c50"
 dependencies = [
  "ark-script",
  "bech32",
@@ -27,7 +27,7 @@ dependencies = [
 [[package]]
 name = "ark-rest"
 version = "0.13.0"
-source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=ddc88a25ded78d7493a06a9af916180565754c50#ddc88a25ded78d7493a06a9af916180565754c50"
 dependencies = [
  "ark-core",
  "base64 0.22.1",
@@ -49,7 +49,7 @@ dependencies = [
 [[package]]
 name = "ark-script"
 version = "0.13.0"
-source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=ddc88a25ded78d7493a06a9af916180565754c50#ddc88a25ded78d7493a06a9af916180565754c50"
 dependencies = [
  "bitcoin",
  "hex",
