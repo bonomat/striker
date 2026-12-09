@@ -1,0 +1,202 @@
+# Striker API v1 (draft)
+
+How a taker trades through Striker by signing the settlement itself (DESIGN.md §2 "direct
+fill"). This is Taker B's protocol: the TypeScript taker SDK implements the client, the Rust
+Striker the server, and the harness tests the two against each other. Taker A (Ark Labs'
+Intents client) uses Nostr RFQ instead and is not described here; both kinds of taker can settle
+in the same transaction.
+
+Status: draft for M3. Breaking changes are fine until the Rust Striker ships.
+
+## Principles
+
+- **Striker is never trusted with terms.** The taker signs the final Arkade transaction only after
+  checking it itself (§5). A malicious Striker can make a round fail, never make a taker lose
+  funds beyond the terms it signed.
+- **Makers are protected by their covenants,** not by this API. Their quotes are public.
+- **One round, one transaction.** Striker collects orders for a short window, matches them against
+  the best quotes, and settles every taker and maker of the round in one Arkade transaction.
+
+## 1. Conventions
+
+- Base URL `https://<host>/v1`. JSON bodies, UTF-8. Round updates over one WebSocket (`/v1/ws`).
+- **Amounts** are decimal strings of non-negative integers (sats or asset base units), never JSON
+  numbers. **Rates** are `{ "num": "…", "den": "…" }`, both positive: _buy ≥ sell × num / den_.
+- **Assets:** `"btc"`, or an Arkade asset id as hex (txid ‖ group index u16 LE, 68 hex chars).
+- **Keys** are hex: x-only (64 chars) unless noted. **Transactions** are base64 PSBTs.
+- **Errors:** HTTP 4xx/5xx with `{ "error": { "code": "…", "message": "…" } }`. Codes are stable
+  identifiers (`invalid_order`, `unknown_coin`, `coin_locked`, `insufficient_liquidity`,
+  `limit_not_met`, `rate_limited`, …); messages are for humans.
+
+## 2. Info
+
+`GET /v1/info`
+
+```json
+{
+  "version": "1",
+  "network": "regtest",
+  "operator": { "pubkey": "…", "url": "http://localhost:7070" },
+  "striker": { "pubkey": "…", "cosigner": "02…" },
+  "fee": { "bps": 10, "address": "tark1…" },
+  "round": { "windowMs": 250, "signTimeoutMs": 5000 },
+  "markets": [{ "base": "btc", "quote": "<asset id>", "minOrder": "10000" }]
+}
+```
+
+- `striker.cosigner` is the compressed tree-signer key that resting offers pin for renewal; a
+  maker checks it before resting an offer with Striker.
+- The fee is charged to takers only, in sats, as `ceil(sats notional × bps / 10 000)`.
+
+## 3. Book
+
+`GET /v1/book?base=btc&quote=<asset id>`
+
+```json
+{
+  "offers": [
+    {
+      "maker": "<x-only key>",
+      "epoch": "0",
+      "asset": "<asset id>",
+      "renew": { "striker": "02…", "window": "43200" },
+      "coin": { "txid": "…", "vout": 0, "sats": "100000", "units": "100000000000" },
+      "quotes": [
+        {
+          "side": "sellUsd",
+          "rate": { "num": "1", "den": "100000" },
+          "floor": "0",
+          "minFill": "100000000",
+          "expiry": "1800000000",
+          "message": "<40-byte quote, hex>",
+          "signature": "<BIP340, hex>"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Everything needed to check an offer independently: the offer's address is
+`contracts/offer.ark` instantiated with `maker`, `epoch`, `asset` and `renew` under the operator
+key, and `coin` is visible on arkd's indexer at that address. The same data streams over the
+WebSocket (§6, topic `book`) so clients can keep the top of the book locally.
+
+## 4. Orders
+
+`POST /v1/orders`
+
+```json
+{
+  "market": { "base": "btc", "quote": "<asset id>" },
+  "sell": "btc",
+  "amount": { "exact": "in", "value": "50000" },
+  "limit": { "num": "1", "den": "1010" },
+  "minFill": "50000",
+  "coins": [
+    { "txid": "…", "vout": 1, "tapTree": "<hex>", "leaf": "<tapleaf script hex>" }
+  ],
+  "payout": "tark1…",
+  "change": "tark1…",
+  "ttlMs": 10000,
+  "key": "<x-only key>",
+  "nonce": "<16 random bytes, hex>",
+  "signature": "<BIP340 over the order digest, hex>"
+}
+```
+
+- `amount.exact`: `"in"` sells exactly `value` of `sell` (fee included); `"out"` buys exactly
+  `value` of the other asset. `minFill` (same unit as `value`, default `value`) allows a partial
+  fill; below it the order expires unfilled.
+- `limit` is net of the fee and dust, from the taker's side: _units received × den ≥ sats spent ×
+  num_ (or the mirror for selling the asset). It is the only price the taker's check (§5) uses.
+- `coins`: plain Ark wallet VTXOs, each with its taproot tree and the leaf it is spent through
+  (the wallet's forfeit leaf `[key, operator]`). Striker checks on the indexer that each coin is
+  unspent, has the script the tree commits to, and that `key` is in `leaf`. Coins are locked to
+  the order until it settles, expires or is cancelled.
+- The signature is BIP340 by `key` over `SHA256("striker/order/v1" ‖ canonical JSON of the order without signature)`, so nobody can submit orders with someone else's coins. `nonce` makes each
+  order unique.
+- Response `201 { "orderId": "…" }`. Then follow the order on the WebSocket (§6).
+
+`DELETE /v1/orders/<orderId>` with header `Striker-Signature: <BIP340 by key over SHA256("striker/cancel/v1" ‖ orderId)>` cancels an order not yet in a signing round.
+
+## 5. Rounds and the taker's check
+
+Each round Striker matches the open orders against the book (best rate first, across makers),
+builds one Arkade transaction and its checkpoints with the operator's checkpoint script, and asks
+every taker in it to sign:
+
+```json
+{
+  "type": "sign",
+  "roundId": "…",
+  "orderId": "…",
+  "arkTx": "<base64 PSBT>",
+  "checkpoints": { "3": "<base64 PSBT>" },
+  "fill": { "sold": "50000", "received": "4950000000", "fee": "50", "makers": ["<maker key>"] },
+  "deadline": 1765251234567
+}
+```
+
+`checkpoints` holds the checkpoint of each of this taker's inputs, by input index; `fill` is
+informational. Before signing, the SDK checks, from `arkTx` alone:
+
+1. **Only its own coins:** every input it would sign is one of the order's `coins`, spent
+   through the order's `leaf`; it signs nothing else.
+2. **Its net result:** over the outputs to `payout` and `change` (scripts, plus assets from the
+   asset packet) minus its inputs, the sold amount is within the order (`exact` / `minFill`) and
+   the received amount meets `limit`. Dust on its outputs is its own and counts as returned.
+3. **Well-formed:** each checkpoint spends its input and the operator's checkpoint script; the
+   asset packet is valid; the transaction is under arkd's weight limit.
+
+It does not need to understand makers' covenants: arkd runs them. If every check passes, it signs
+its inputs of `arkTx` and its checkpoints (SIGHASH_DEFAULT) and answers on the WebSocket:
+
+```json
+{
+  "type": "signature",
+  "roundId": "…",
+  "orderId": "…",
+  "arkTx": "<signed PSBT>",
+  "checkpoints": { "3": "<signed PSBT>" }
+}
+```
+
+or `{ "type": "refuse", "roundId": "…", "orderId": "…", "reason": "…" }`, which cancels the order.
+
+Striker then submits to arkd, finalizes, and reports
+`{ "type": "settled", "orderId": "…", "arkTxid": "…" }`. A taker that does not sign by `deadline`
+(`round.signTimeoutMs`) is dropped; Striker rebuilds the round without it and the others sign
+the new transaction (`{ "type": "rebuilt", "roundId": "…" }`, then a new `sign`). Its order is
+cancelled and its key rate-limited. `{ "type": "expired", "orderId": "…" }` ends an order that
+found no fill before `ttlMs`.
+
+## 6. WebSocket
+
+`GET /v1/ws` upgrades to a WebSocket. Client → server:
+
+- `{ "type": "subscribe", "topics": ["book:<base>/<quote>", "order:<orderId>"] }`
+- `signature` and `refuse` (§5).
+
+Server → client: `book` (a full snapshot on subscribe, then changed offers), and the round
+messages of §5 for the subscribed orders. A dropped connection does not cancel an order;
+reconnect and subscribe again before the signing deadline.
+
+## 7. Harness
+
+The launch contract (`harness/sut.ts`) adds `api` (the base URL) to the `ready` event. Scenarios
+for this API, each checked on arkd's indexer:
+
+- Taker B alone; Taker A and Taker B in one round against one maker, settled in **one
+  transaction**; two makers, best price wins; a partial fill down to `minFill`.
+- A malicious Striker (the SUT under a test flag, or a harness stub server): a transaction that
+  underpays the taker, spends another of its coins, charges a higher fee, or misses its limit by
+  one unit. Each refused by the SDK before signing, so no taker funds move.
+- Liveness: one taker never signs; the round is rebuilt and the other taker settles.
+
+## Open
+
+- Exact-out orders and partial fills: specified, but the first harness scenarios use exact-in.
+- Swap-covenant orders (DESIGN.md §5, the "pay this address" flow) get their own endpoint later.
+- Order authentication for browser wallets without raw key access (depends on the wallet
+  signing API, DESIGN.md §14).
