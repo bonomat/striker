@@ -113,7 +113,14 @@ test('two Taker A at once against one maker settle in one transaction', {
     amount: want,
     maxFromAmount: owed(want) + 2_000n,
   };
-  const [a, b] = await Promise.all([takerA(env, order, 'taker A1'), takerA(env, order, 'taker A2')]);
+  // Funding times differ between the two clients; release both RFQs together so the deposits
+  // land in one round window.
+  const [a, b] = await Promise.all([
+    takerA(env, order, 'taker A1', { gate: true }),
+    takerA(env, order, 'taker A2', { gate: true }),
+  ]);
+  a.go();
+  b.go();
   try {
     const [fa, fb] = await Promise.all([settled(a, want), settled(b, want)]);
     assert.equal(fa.fillTxid, fb.fillTxid, 'both deposits filled in one transaction');

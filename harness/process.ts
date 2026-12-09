@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 export type Event = { event: string; at: number; [k: string]: any };
 
 export function jsonProcess(command: string, args: string[], opts: { cwd?: string; label: string }) {
-  const child = spawn(command, args, { cwd: opts.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(command, args, { cwd: opts.cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   const seen: Event[] = [];
   const waiters: { match: (e: Event) => boolean; resolve: (e: Event) => void; reject: (e: Error) => void }[] = [];
   let stderr = '';
@@ -40,6 +40,10 @@ export function jsonProcess(command: string, args: string[], opts: { cwd?: strin
     seen,
     exited,
     stderr: () => stderr,
+    /** Writes one line to the child's stdin. */
+    send(line: string) {
+      child.stdin.write(`${line}\n`);
+    },
     /** The first event named `name` (and matching `where`), past or future. An `error` event fails it. */
     next(name: string, where: (e: Event) => boolean = () => true, ms = 120_000): Promise<Event> {
       const match = (e: Event) => e.event === name && where(e);

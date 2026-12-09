@@ -6,6 +6,7 @@
 //
 // Input: one JSON argument. Output: one JSON event per line.
 //   ready    { address, publicKey }        then waits until `needSats` are spendable
+//   funds                                   only with `gate`: funded, waiting for "go" on stdin
 //   requesting                              about to send the rfq_request
 //   quote    { rfqId, quote, address, fundAmount }
 //   funded   { txid }
@@ -59,6 +60,15 @@ try {
     async () => (BigInt((await wallet.getBalance()).available) >= BigInt(cfg.needSats) ? true : undefined),
     'client funding',
   );
+  if (cfg.gate) {
+    // The harness releases several clients at once, so their RFQs land in one round window.
+    emit('funds');
+    await new Promise(resolve => {
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', d => d.includes('go') && resolve());
+    });
+    process.stdin.pause();
+  }
 
   // As their own e2e builds it: Nostr transport, attested to the solver key we addressed.
   transport = attesting(

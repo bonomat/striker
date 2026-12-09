@@ -16,7 +16,11 @@ export interface TakerAOrder {
 }
 
 /** Starts a Taker A with a fresh key, funds its wallet from the faucet, and lets it trade once. */
-export async function takerA(env: Env, order: TakerAOrder, label = 'taker A') {
+/**
+ * Starts Taker A and funds it. With `gate`, it stops once funded and sends its RFQ only on `go()`,
+ * so a test can release several clients into one round window.
+ */
+export async function takerA(env: Env, order: TakerAOrder, label = 'taker A', opts: { gate?: boolean } = {}) {
   if (!existsSync(`${DIR}node_modules/@arkade-os/swap`)) {
     throw new Error('Install Taker A first: (cd harness/actors/taker-a && npm ci)');
   }
@@ -34,13 +38,20 @@ export async function takerA(env: Env, order: TakerAOrder, label = 'taker A') {
       amount: order.amount.toString(),
       maxFromAmount: order.maxFromAmount.toString(),
       needSats: needSats.toString(),
+      gate: opts.gate ?? false,
     }),
   ], { label });
   const ready = await p.next('ready', undefined, 60_000);
   // Not `fund()`: the client spends the coin into its deposit as soon as it sees it, so polling
   // its address races the client. Its own `requesting` event says the funds arrived.
   faucet(ready.address, needSats);
-  await p.next('requesting', undefined, 60_000);
-  return { ...p, address: ready.address as string, publicKey: ready.publicKey as string };
+  await p.next(opts.gate ? 'funds' : 'requesting', undefined, 60_000);
+  return {
+    ...p,
+    address: ready.address as string,
+    publicKey: ready.publicKey as string,
+    /** Gated clients: send the RFQ now. */
+    go: () => p.send('go'),
+  };
 }
 export type TakerA = Awaited<ReturnType<typeof takerA>>;

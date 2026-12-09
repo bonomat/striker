@@ -121,7 +121,17 @@ function refillFaucet(needed: number) {
 /** Sends `sats` offchain from the faucet to an Ark address. */
 export function faucet(address: string, sats: number | bigint) {
   refillFaucet(Number(sats));
-  regtest('ark', 'send', '--to', address, '--amount', String(sats), '--password', 'secret');
+  // Two sends close together can pick the same faucet coin before arkd's wallet view catches up;
+  // arkd refuses the second with VTXO_ALREADY_SPENT. Retry after a moment.
+  for (let attempt = 1;; attempt++) {
+    try {
+      regtest('ark', 'send', '--to', address, '--amount', String(sats), '--password', 'secret');
+      return;
+    } catch (e) {
+      if (attempt >= 5 || !String((e as { stdout?: unknown }).stdout ?? e).includes('VTXO_ALREADY_SPENT')) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000 * attempt);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- indexer views

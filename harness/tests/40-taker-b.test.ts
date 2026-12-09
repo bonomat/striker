@@ -56,8 +56,8 @@ async function sut(makers: MakerSpec[]) {
 }
 
 /** Taker B sells `SELL` sats for the asset and checks the result on the indexer. */
-async function buyUsd(api: string, label = 'taker B') {
-  const b = await takerB(env, SELL + 20_000n);
+async function buyUsd(api: string, label = 'taker B', funded?: Awaited<ReturnType<typeof takerB>>) {
+  const b = funded ?? await takerB(env, SELL + 20_000n);
   const r = await b.trade(api, {
     market: { base: BTC, quote: usd.assetId },
     sell: BTC,
@@ -101,14 +101,24 @@ test('Taker A and Taker B at once against one maker settle in one transaction', 
 }, async () => {
   const s = await sut([maker()]);
   const want = 20n * UNIT;
-  const a = await takerA(env, {
-    solverPubkey: s.solverPubkey,
-    wantAsset: usd.assetId,
-    amount: want,
-    maxFromAmount: (want * PRICE.num) / PRICE.den + 2_000n,
-  });
+  const a = await takerA(
+    env,
+    {
+      solverPubkey: s.solverPubkey,
+      wantAsset: usd.assetId,
+      amount: want,
+      maxFromAmount: (want * PRICE.num) / PRICE.den + 2_000n,
+    },
+    'taker A',
+    { gate: true },
+  );
   try {
-    const [rb, done] = await Promise.all([buyUsd(s.api), a.next('settled', undefined, 180_000)]);
+    // Both funded first; Taker B orders as soon as Taker A's deposit is out, so the deposit and
+    // the order meet in one round window whatever the funding times.
+    const b = await takerB(env, SELL + 20_000n);
+    a.go();
+    await a.next('funded', undefined, 60_000);
+    const [rb, done] = await Promise.all([buyUsd(s.api, 'taker B', b), a.next('settled', undefined, 180_000)]);
     assert.equal(done.status.state, 'settled');
     assert.equal(done.status.profile?.fill_txid, rb.arkTxid, 'both takers settled in one transaction');
   } finally {
