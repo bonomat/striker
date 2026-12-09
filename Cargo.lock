@@ -5,8 +5,7 @@ version = 4
 [[package]]
 name = "ark-core"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78156a09c2b742766f182295cb70ee8bc0da267202e10d180dd26a387ffe8473"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
 dependencies = [
  "ark-script",
  "bech32",
@@ -28,8 +27,7 @@ dependencies = [
 [[package]]
 name = "ark-rest"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e0a3274f0982477f2028bc2a93d7e7cc368bae91d11a12f2e8ff0000e44cd9ab"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
 dependencies = [
  "ark-core",
  "base64 0.22.1",
@@ -51,8 +49,7 @@ dependencies = [
 [[package]]
 name = "ark-script"
 version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d96a58b98db68090efa6f4c6b42b4cf7f8d5d1c200bb28d4f5cfdcb20f2df6d"
+source = "git+https://github.com/arkade-os/rust-sdk?rev=d15c701fd667af7e1dae7b8e5cca5b2209e01934#d15c701fd667af7e1dae7b8e5cca5b2209e01934"
 dependencies = [
  "bitcoin",
  "hex",

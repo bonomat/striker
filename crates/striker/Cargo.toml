@@ -6,8 +6,8 @@ publish.workspace = true
 description = "Striker: batches many takers against many makers' offer covenants in one Arkade transaction"
 
 [dependencies]
-ark-core = "=0.13.0"
-ark-rest = "=0.13.0"
+ark-core.workspace = true
+ark-rest.workspace = true
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 bitcoin = { version = "=0.32.102", features = ["base64", "rand-std"] }
 futures = "=0.3.34"

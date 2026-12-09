@@ -16,6 +16,11 @@ Every dependency is attack surface, upgrade work and supply-chain risk, and Stri
   and check what a candidate pulls in transitively, not just the package itself.
 - Pin exact versions (no `^`/`~` ranges in `package.json`; commit lockfiles: `package-lock.json`,
   `Cargo.lock`).
+- Exception: Ark Labs' and our own Ark SDKs (`arkade-os/rust-sdk` crates such as `ark-core`,
+  `ark-rest`, `ark-script`) are our code too, so a crate may depend on a git commit of them
+  (`git` + full `rev`, never a branch) to pick up a fix before it is released. Pin all of them to
+  the same commit once, in `[workspace.dependencies]`, use only commits merged to `master`, and
+  move back to a crates.io release once one contains what we need.
 - Removing a dependency is always welcome; mention it when you do.
 
 ## Architecture

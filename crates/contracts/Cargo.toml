@@ -7,8 +7,8 @@ description = "Loads the shared arkadec contract artifacts (contracts/*.json) in
 
 # Every crate below is already a dependency of ark-core; pinned to the versions it resolves.
 [dependencies]
-ark-core = "=0.13.0"
-ark-script = "=0.13.0"
+ark-core.workspace = true
+ark-script.workspace = true
 bitcoin = "=0.32.102"
 hex = "=0.4.3"
 serde = { version = "=1.0.230", features = ["derive"] }

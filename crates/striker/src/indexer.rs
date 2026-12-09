@@ -1,8 +1,8 @@
 //! arkd's indexer `GET /v1/indexer/vtxos`, queried directly.
 //!
-//! TODO: use `ark_rest::Client::list_vtxos` again once it can read asset coins. ark-rest 0.13.0
-//! (and rust-sdk master) model an asset amount as `i32`, while arkd sends a uint64 as a string, so
-//! the listing fails for any coin with more than 2^31 asset units.
+//! TODO: use `ark_rest::Client::list_vtxos` again once arkade-os/rust-sdk#312 is merged (bump the
+//! workspace `rev`). ark-rest models an asset amount as `i32` while arkd sends a uint64 as a JSON
+//! string, so listing any coin that carries an asset fails.
 
 use crate::error::Context;
 use crate::Result;

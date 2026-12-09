@@ -719,17 +719,6 @@ pub fn build_round(
         }
     }
 
-    // ark-core records each spend leaf as `witness_script` too, which btc-signer (the TypeScript
-    // SDK) rejects on a non-P2WSH input. The leaf is in `tap_scripts` and the taptree field.
-    for input in built.ark_tx.inputs.iter_mut().chain(
-        built
-            .checkpoint_txs
-            .iter_mut()
-            .flat_map(|c| c.inputs.iter_mut()),
-    ) {
-        input.witness_script = None;
-    }
-
     Ok(Round {
         id: id.into(),
         ark_tx: built.ark_tx,
