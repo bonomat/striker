@@ -18,6 +18,7 @@
     "spike",
     "archive",
     "contracts/offer.json",
+    "contracts/intents",
     "contracts/vectors",
     ".claude"
   ],

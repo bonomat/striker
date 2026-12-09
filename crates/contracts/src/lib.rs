@@ -1,6 +1,7 @@
 //! Striker's covenants, shared with TypeScript: both load the same `arkadec` artifacts from
 //! `contracts/` and must reproduce `contracts/vectors/` byte for byte.
 
+pub mod deposit;
 pub mod loader;
 pub mod offer;
 
