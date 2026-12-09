@@ -21,7 +21,7 @@ export interface Artifact {
 
 /** What the operator contributes to every instance: its signer key and unilateral exit delay. */
 export interface Operator { key: Uint8Array; exitDelaySeconds: bigint }
-/** Constructor values by name: `pubkey`/`bytes32` as bytes, `int` as bigint, `AssetId` as its string id. */
+/** Constructor values by name: `pubkey`/`bytes32`/`bytes` as bytes, `int` as bigint, `AssetId` as its string id. */
 export type Args = Record<string, Uint8Array | bigint | string>;
 
 type Op = string | number | bigint | Uint8Array;
@@ -45,6 +45,9 @@ function flatten(artifact: Artifact, args: Args): Map<string, Op> {
       out.set(`${name}.gidx`, BigInt(new DataView(id.buffer, id.byteOffset + 32, 2).getUint16(0, true)));
     } else if (type === 'pubkey' || type === 'bytes32') {
       if (!(v instanceof Uint8Array) || v.length !== 32) throw new Error(`${artifact.contractName}: "${name}" must be 32 bytes`);
+      out.set(name, v);
+    } else if (type === 'bytes') {
+      if (!(v instanceof Uint8Array)) throw new Error(`${artifact.contractName}: "${name}" must be bytes`);
       out.set(name, v);
     } else if (type === 'int') {
       if (typeof v !== 'bigint') throw new Error(`${artifact.contractName}: "${name}" must be a bigint`);

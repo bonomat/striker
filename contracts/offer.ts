@@ -20,7 +20,12 @@ const MAX_U63 = (1n << 63n) - 1n;
 
 export interface Quote { side: Side; rateNum: bigint; rateDen: bigint; floor: bigint; minFill: bigint; expiry: bigint }
 /** What a quote signature is bound to: one maker key, one epoch, one asset (and the side). */
-export interface OfferTerms { maker: Uint8Array; epoch: bigint; asset: string }
+export interface QuoteTerms { maker: Uint8Array; epoch: bigint; asset: string }
+/** Who may renew the offer, and from when: Striker's tree-signer key (33-byte compressed; its
+ * x-only form signs the renew leaf, its hex is the batch's only allowed cosigner) and the number
+ * of seconds before the coin's expiry from which renewal opens. */
+export interface RenewTerms { striker: Uint8Array; renewWindow: bigint }
+export interface OfferTerms extends QuoteTerms, RenewTerms {}
 
 const concat = (...parts: Uint8Array[]) => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -36,7 +41,7 @@ export function u64(v: bigint): Uint8Array {
 }
 
 /** SHA256("striker/quote/v2" ‖ maker(32) ‖ epoch(u64 LE) ‖ asset id(34) ‖ side(1)). */
-export function quoteTagHash(t: OfferTerms, side: Side): Uint8Array {
+export function quoteTagHash(t: QuoteTerms, side: Side): Uint8Array {
   if (t.maker.length !== 32) throw new Error('maker key must be x-only (32 bytes)');
   const id = asset.AssetId.fromString(t.asset).serialize();
   return sha256(concat(new TextEncoder().encode(QUOTE_TAG), t.maker, u64(t.epoch), id, Uint8Array.of(side)));
@@ -48,11 +53,11 @@ export function encodeQuote(q: Quote): Uint8Array {
   return concat(u64(q.rateNum), u64(q.rateDen), u64(q.floor), u64(q.minFill), u64(q.expiry));
 }
 /** BIP340 tagged hash SHA256(tag ‖ tag ‖ quote), with tag = quoteTagHash. */
-export const quoteDigest = (t: OfferTerms, side: Side, message: Uint8Array) => {
+export const quoteDigest = (t: QuoteTerms, side: Side, message: Uint8Array) => {
   const tag = quoteTagHash(t, side);
   return sha256(concat(tag, tag, message));
 };
-export function signQuote(t: OfferTerms, q: Quote, secret: Uint8Array) {
+export function signQuote(t: QuoteTerms, q: Quote, secret: Uint8Array) {
   const message = encodeQuote(q);
   return { message, signature: schnorr.sign(quoteDigest(t, q.side, message), secret) };
 }
@@ -60,21 +65,30 @@ export function signQuote(t: OfferTerms, q: Quote, secret: Uint8Array) {
 export interface OfferContract extends Instance, OfferTerms {
   /** Arkade Script of the fill function for each side. */
   fill: [Uint8Array, Uint8Array];
+  /** Arkade Script of the renew function. */
+  renew: Uint8Array;
+  /** The cosigner the renew function pins: hex of Striker's compressed tree-signer key. */
+  cosigner: string;
   /** Tapleaf name of each spend path. */
-  leaves: { fill: [string, string]; owner: string; exit: string };
+  leaves: { fill: [string, string]; renew: string; owner: string; exit: string };
   /** Arkade witness for a fill (bottom to top). */
   fillWitness(side: Side, quote: Uint8Array, signature: Uint8Array): Uint8Array[];
 }
 
 export function offerContract(t: OfferTerms, operator: Operator): OfferContract {
+  if (t.striker.length !== 33) throw new Error('striker key must be compressed (33 bytes)');
+  if (t.renewWindow <= 0n) throw new RangeError('renew window must be positive');
+  const cosigner = Buffer.from(t.striker).toString('hex');
   const inst = instantiate(OFFER_ARTIFACT, {
     maker: t.maker, asset: t.asset,
     tagSellBtc: quoteTagHash(t, SELL_BTC), tagSellUsd: quoteTagHash(t, SELL_USD),
+    striker: t.striker.slice(1), cosigner: new TextEncoder().encode(cosigner), renewWindow: t.renewWindow,
   }, operator);
   return {
     ...inst, ...t,
     fill: [inst.arkade.sellBtc!, inst.arkade.sellUsd!],
-    leaves: { fill: ['sellBtc', 'sellUsd'], owner: 'owner', exit: 'exit' },
+    renew: inst.arkade.renew!, cosigner,
+    leaves: { fill: ['sellBtc', 'sellUsd'], renew: 'renew', owner: 'owner', exit: 'exit' },
     fillWitness: (side, quote, signature) => inst.witness(FILL_FN[side], { quoteSig: signature, quote }),
   };
 }

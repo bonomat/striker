@@ -26,7 +26,7 @@ before(async () => {
     { feeAddress: (await harnessWallet(env, freshSecret())).address });
   const m = sut.makers[0]!;
   makerSecret = unhex(m.secretHex);
-  offer = offerContract({ maker: unhex(m.pubkey), epoch: BigInt(m.epoch), asset: usd.assetId },
+  offer = offerContract({ maker: unhex(m.pubkey), epoch: BigInt(m.epoch), asset: usd.assetId, striker: unhex(m.striker), renewWindow: BigInt(m.renewWindow) },
     { key: unhex(env.info.signerPubkey).slice(-32), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) });
   attacker = await harnessWallet(env, freshSecret());
   faucet(attacker.address, 200_000);

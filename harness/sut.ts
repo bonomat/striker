@@ -6,10 +6,11 @@
 // line:
 //   wallets  { makers: [{ address }] }   one Ark address per maker, in config order, that the
 //                                        harness funds with `fund` (sats and asset units)
-//   ready    { solverPubkey, makers: [{ pubkey, epoch, offerAddress }] }
+//   ready    { solverPubkey, makers: [{ pubkey, epoch, striker, renewWindow, offerAddress }] }
 //                                        quotes are live; each maker's liquidity rests at
 //                                        `offerAddress`, the offer contract (contracts/offer.ark)
-//                                        for that maker key, epoch and asset under arkd's key
+//                                        for that maker key, epoch, asset, Striker renew key
+//                                        (compressed hex) and renew window (seconds) under arkd's key
 //   log      { line }                    optional, shown on failure
 //   error    { name, message }           fatal; e.g. `unsupported` for a config it cannot serve
 // SIGTERM stops it. Everything else the harness checks itself, on arkd's indexer.
@@ -63,7 +64,7 @@ export async function launch(env: Env, asset: Awaited<ReturnType<typeof issueAss
     return {
       ...p, config,
       solverPubkey: ready.solverPubkey as string,
-      makers: (ready.makers as { pubkey: string; epoch: string; offerAddress: string }[]).map((m, i) => ({
+      makers: (ready.makers as { pubkey: string; epoch: string; striker: string; renewWindow: string; offerAddress: string }[]).map((m, i) => ({
         ...m, spec: makers[i]!, secretHex: config.makers[i]!.secretHex })),
       logs: () => p.seen.filter(e => e.event === 'log').map(e => e.line as string),
     };

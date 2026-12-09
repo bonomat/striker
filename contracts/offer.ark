@@ -5,7 +5,8 @@
 // Spend paths, in tree order:
 //   sellBtc  the maker sells sats for the asset    (operator-enforced, arkd co-signs)
 //   sellUsd  the maker sells the asset for sats    (operator-enforced, arkd co-signs)
-//   owner    maker + operator: withdraw, re-price (epoch bump), renew
+//   renew    Striker moves the offer, unchanged, into a new batch before it expires
+//   owner    maker + operator: withdraw, re-price (epoch bump)
 //   exit     maker alone after the operator's unilateral exit delay
 //
 // A fill spends this output at input i and returns the maker's change at output i. The quote is
@@ -19,12 +20,21 @@
 // The maker's key, the epoch, the asset and the side are bound by the BIP340 tag of the quote
 // signature, SHA256("striker/quote/v2" ‖ maker ‖ epoch u64 LE ‖ asset id (34) ‖ side), passed in
 // precomputed per side. A new epoch is a new address, which voids every quote for the old one.
+//
+// Renewal: the offer has no single owner online to sign a batch intent, so Striker (the
+// `striker` key, in the leaf so nobody else can register a renewal and lock the offer against
+// fills) renews it within `renewWindow` seconds of its expiry. The renewed output keeps the
+// script, value and assets exactly, and Striker's tree-signer key (`cosigner`, as the intent
+// message spells it: hex of the 33-byte key) must be the batch's only cosigner.
 
 contract Offer(
   pubkey maker,
   AssetId asset,
   bytes32 tagSellBtc,
-  bytes32 tagSellUsd
+  bytes32 tagSellUsd,
+  pubkey striker,
+  bytes cosigner,
+  int renewWindow
 ) {
   @allow(unsigned-spend-path, "anyone may fill; the maker's quote signature and price checks authorize it")
   @allow(output-script-unchecked, "the change output's script is pinned by this.tunnel in fill()")
@@ -47,6 +57,16 @@ contract Offer(
   }
   function sellUsd(signature operatorSig, signature scriptSig) tapscript {
     require(checkMultisig([operator, tweak(operator, sellUsd)], [operatorSig, scriptSig]));
+  }
+
+  @allow(unsigned-spend-path, "its leaf requires Striker's signature; the script pins the renewed output")
+  function renew() {
+    requireRenewal(renewWindow, {script: true, value: true, assets: true});
+    require(tx.proof.field("cosigners_public_keys.0") == cosigner, "Striker cosigns the batch tree");
+    require(!tx.proof.has("cosigners_public_keys.1"), "no other cosigner");
+  }
+  function renew(signature strikerSig, signature operatorSig, signature scriptSig) tapscript {
+    require(checkMultisig([striker, operator, tweak(operator, renew)], [strikerSig, operatorSig, scriptSig]));
   }
 
   function owner(signature makerSig, signature operatorSig) tapscript {

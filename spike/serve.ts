@@ -4,7 +4,7 @@
 import {
   ArkAddress, EsploraProvider, InMemoryContractRepository, InMemoryWalletRepository, SingleKey, Wallet,
 } from '@arkade-os/sdk';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { coinAt, connect, hex, unhex, waitFor, walletCoins, ESPLORA_URL, type TestWallet } from './harness.js';
 import { SELL_USD, offerTree, signQuote, sweepOffer, usdOf, type Quote } from './offer.js';
 import { startSolver } from './solver.js';
@@ -43,7 +43,9 @@ try {
   }, 'maker funding', 120_000);
 
   // arkd co-signs the Fill leaves (nonce-v2 deposits); the maker rests its liquidity on the offer.
-  const offer = offerTree(chain, maker.publicKey, 0n, m.assetId, BigInt(chain.info.unilateralExitDelay), 'arkd');
+  // Striker renews the offer with its own key as the batch's tree signer.
+  const renew = { striker: secp256k1.getPublicKey(unhex(cfg.striker.secretHex), true), renewWindow: 43_200n };
+  const offer = offerTree(chain, maker.publicKey, 0n, m.assetId, BigInt(chain.info.unilateralExitDelay), 'arkd', renew);
   const fundTxid = await maker.wallet.send({ address: offer.address, amount: Number(offerSats), assets: [{ assetId: m.assetId, amount: offerUnits }] });
   const coin = await coinAt(chain, offer.tree, fundTxid);
   const quote: Quote = { side: SELL_USD, rateNum: BigInt(m.rate.num), rateDen: BigInt(m.rate.den), floor: 0n,
@@ -55,7 +57,7 @@ try {
     book: { offer, coin, quote, ...signQuote(offer, quote, makerSecret) },
     log: line => emit('log', { line }),
   });
-  emit('ready', { solverPubkey: solver.pubkey, makers: [{ pubkey: hex(maker.publicKey), epoch: '0', offerAddress: offer.address }] });
+  emit('ready', { solverPubkey: solver.pubkey, makers: [{ pubkey: hex(maker.publicKey), epoch: '0', striker: hex(renew.striker), renewWindow: renew.renewWindow.toString(), offerAddress: offer.address }] });
 
   const shutdown = async () => {
     await solver.stop();

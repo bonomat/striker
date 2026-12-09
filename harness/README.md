@@ -49,8 +49,14 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An expired quote; below `min_fill`; below the floor | refused: each at its own check |
 | The maker's change sent anywhere but the offer | refused: `OP_TUNNEL` (script not preserved) |
 | Two coins of one offer counting one change output (index pairing) | refused on input 1 |
+| **30 Renew** (the harness plays Striker; arkd is the only co-signer) | |
+| Striker renews an offer through a batch: same script, value and assets, later expiry | passes |
+| Renewal with value − 1, another script, assets − 1 | refused at registration: `OP_TUNNEL` |
+| An onchain output; another cosigner; an extra cosigner; before the window | refused: each at its own check |
+| A renewal proof Striker did not sign | refused: no signature |
+| An offchain spend through the renew leaf | refused: no intent message |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
-Next: Taker B once the Striker API is specified; the same attacks from a malicious Striker
-(fills built by the SUT), and the renew path once it is in `offer.ark`.
+Next: Taker B once the Striker API is specified, and the same attacks from a malicious Striker
+(fills built by the SUT).
