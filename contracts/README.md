@@ -45,5 +45,5 @@ of fills for a round. The renewed output must keep script, value and assets exac
 while arkd's intent fee program charges nothing for inputs near expiry (true on Mutinynet and
 regtest today); a fee-capped variant is in the spike if that changes. `cosigner` pins Striker's
 tree-signer key as the batch's only cosigner, so the renewed tree is signed by arkd and Striker
-alone. Quote signatures don't bind the Striker key: two offers of one maker that differ only in
-Striker or window accept each other's quotes, so a maker re-signs under a new epoch instead.
+alone. Quotes are bound to maker, epoch, asset and side, not to the Striker key or window: the
+epoch is the maker's explicit nonce, and bumping it is how a maker voids every earlier quote.
