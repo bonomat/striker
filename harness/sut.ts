@@ -1,0 +1,70 @@
+// The system under test (SUT): Striker plus its makers, started as one process from the command in
+// STRIKER_SUT (a JSON array; default: the spike adapter, `spike/serve.ts`). This file is the launch
+// contract every implementation must meet, the spike today and the Rust Striker and maker later.
+//
+// The harness passes one JSON argument (`LaunchConfig`). The SUT reports one JSON event per stdout
+// line:
+//   wallets  { makers: [{ address }] }   one Ark address per maker, in config order, that the
+//                                        harness funds with `fund` (sats and asset units)
+//   ready    { solverPubkey, makers: [{ pubkey, offerAddress }] }
+//                                        quotes are live; each maker's liquidity rests at
+//                                        `offerAddress`, where the harness checks it on arkd
+//   log      { line }                    optional, shown on failure
+//   error    { name, message }           fatal; e.g. `unsupported` for a config it cannot serve
+// SIGTERM stops it. Everything else the harness checks itself, on arkd's indexer.
+import { fileURLToPath } from 'node:url';
+import { fund, hex, freshSecret, type Env, type issueAsset } from './env.js';
+import { jsonProcess } from './process.js';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const DEFAULT_SUT = [process.execPath, '--import', 'tsx', 'spike/serve.ts'];
+
+export interface MakerConfig {
+  secretHex: string;
+  /** The asset this maker sells for sats. */
+  assetId: string;
+  /** The maker's price: it wants at least `num/den` sats per asset base unit it sells. */
+  rate: { num: string; den: string };
+  /** Liquidity the maker rests on its offer. */
+  offer: { sats: string; assetUnits: string };
+  /** Smallest fill, in asset base units. */
+  minFill: string;
+}
+export interface LaunchConfig {
+  arkUrl: string;
+  esploraUrl: string;
+  relays: string[];
+  striker: { secretHex: string; feeSats: string; feeAddress: string };
+  makers: MakerConfig[];
+}
+
+export interface MakerSpec { rate: { num: bigint; den: bigint }; offerSats: bigint; offerUnits: bigint; minFill?: bigint }
+
+/** Launches the SUT with fresh keys, funds each maker's wallet, and waits until it is ready. */
+export async function launch(env: Env, asset: Awaited<ReturnType<typeof issueAsset>>, makers: MakerSpec[],
+  opts: { feeSats?: bigint; feeAddress: string; label?: string }) {
+  const config: LaunchConfig = {
+    arkUrl: env.arkUrl, esploraUrl: env.esploraUrl, relays: env.relays,
+    striker: { secretHex: hex(freshSecret()), feeSats: String(opts.feeSats ?? 500n), feeAddress: opts.feeAddress },
+    makers: makers.map(m => ({
+      secretHex: hex(freshSecret()), assetId: asset.assetId,
+      rate: { num: String(m.rate.num), den: String(m.rate.den) },
+      offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) }, minFill: String(m.minFill ?? 1n),
+    })),
+  };
+  const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : DEFAULT_SUT;
+  const p = jsonProcess(command[0]!, [...command.slice(1), JSON.stringify(config)], { cwd: ROOT, label: opts.label ?? 'SUT' });
+  try {
+    const wallets = await p.next('wallets', undefined, 60_000);
+    // Each maker wallet gets its offer's sats plus headroom for fees and the asset carrier coin.
+    await Promise.all(makers.map((m, i) => fund(env, wallets.makers[i].address, m.offerSats + 20_000n, { issuer: asset, units: m.offerUnits })));
+    const ready = await p.next('ready', undefined, 120_000);
+    return {
+      ...p, config,
+      solverPubkey: ready.solverPubkey as string,
+      makers: (ready.makers as { pubkey: string; offerAddress: string }[]).map((m, i) => ({ ...m, spec: makers[i]! })),
+      logs: () => p.seen.filter(e => e.event === 'log').map(e => e.line as string),
+    };
+  } catch (e) { await p.stop(); throw e; }
+}
+export type Sut = Awaited<ReturnType<typeof launch>>;
