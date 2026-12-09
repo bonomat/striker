@@ -70,7 +70,11 @@ async function settled(t: TakerA, want: bigint) {
 test('Taker A alone: quote over Nostr, deposit, settled by arkd', { timeout: 300_000 }, async () => {
   const s = await sut([maker()]);
   const offer = s.makers[0]!.offerAddress;
-  const before = await holdings(env, offer, usd.assetId);
+  // `ready` can come before the indexer lists the resting offer.
+  const before = await waitFor(async () => {
+    const h = await holdings(env, offer, usd.assetId);
+    return h.asset > 0n ? h : undefined;
+  }, 'the resting offer');
   const want = 50n * UNIT;
 
   const t = await takerA(env, {
