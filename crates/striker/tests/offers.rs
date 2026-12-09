@@ -35,7 +35,7 @@ fn submission(maker: &Keypair, striker: &Keypair, expiry: u64) -> wire::OfferSub
         asset: ASSET.into(),
     };
     let quote = Quote {
-        side: Side::SellUsd,
+        side: Side::BuyBtc,
         rate_num: 1,
         rate_den: 100_000,
         floor: 0,
@@ -50,9 +50,10 @@ fn submission(maker: &Keypair, striker: &Keypair, expiry: u64) -> wire::OfferSub
         renew: wire::BookRenew {
             striker: striker.public_key().to_string(),
             window: "43200".into(),
+            max_fee: "1000".into(),
         },
         quote: wire::BookQuote {
-            side: "sellUsd".into(),
+            side: "buyBtc".into(),
             rate: wire::Rate {
                 num: "1".into(),
                 den: "100000".into(),
@@ -91,6 +92,7 @@ fn accepts_a_maker_signed_quote_on_strikers_terms() {
     .expect("accepted");
     assert_eq!(v.quote.expiry, NOW + 600);
     assert_eq!(v.offer.quote_terms.maker, maker.x_only_public_key().0);
+    assert_eq!(v.offer.renew_terms.max_fee, 1000);
 }
 
 #[test]
@@ -127,6 +129,16 @@ fn refuses_tampered_or_foreign_submissions() {
         Err("invalid_offer"),
         "another renew window"
     );
+
+    for bad in ["", "-1", "01", "2100000000000001"] {
+        let mut s = good.clone();
+        s.renew.max_fee = bad.into();
+        assert_eq!(
+            verify(&s, &striker),
+            Err("invalid_offer"),
+            "renew.maxFee {bad:?}"
+        );
+    }
 
     let s = submission(&maker, &striker, NOW + 30);
     assert_eq!(verify(&s, &striker), Err("quote_expired"));

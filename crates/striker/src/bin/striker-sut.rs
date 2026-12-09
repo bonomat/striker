@@ -164,6 +164,9 @@ struct MakerConfig {
     /// Seconds the maker's signed quote stands from when it rests (default an hour).
     #[serde(default)]
     quote_ttl_secs: Option<String>,
+    /// The offer's cap on a renewal's fee, in sats (default: the maker's, 1000).
+    #[serde(default)]
+    max_fee: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +286,7 @@ async fn run() -> Result<()> {
             "epoch": r["epoch"],
             "striker": r["striker"],
             "renewWindow": r["renewWindow"],
+            "maxFee": r["maxFee"],
             "offerAddress": r["offerAddress"],
         }));
     }
@@ -322,6 +326,16 @@ impl MakerProcess {
             .mode(0o700)
             .create(dir)
             .context("maker dir")?;
+        let mut offer = json!({
+            "assetId": m.asset_id,
+            "rate": { "num": m.rate.num, "den": m.rate.den },
+            "minFill": m.min_fill,
+            "sats": m.offer.sats,
+            "units": m.offer.asset_units,
+        });
+        if let (Some(f), Some(o)) = (&m.max_fee, offer.as_object_mut()) {
+            o.insert("maxFee".into(), json!(f));
+        }
         let config = json!({
             "arkUrl": ark_url,
             "strikerUrl": api,
@@ -333,13 +347,7 @@ impl MakerProcess {
                 None => 3_600,
             },
             "refreshQuotes": m.quote_ttl_secs.is_none(),
-            "offers": [{
-                "assetId": m.asset_id,
-                "rate": { "num": m.rate.num, "den": m.rate.den },
-                "minFill": m.min_fill,
-                "sats": m.offer.sats,
-                "units": m.offer.asset_units,
-            }],
+            "offers": [offer],
         });
         let path = dir.join(format!("maker-{i}.json"));
         let mut f = std::fs::OpenOptions::new()

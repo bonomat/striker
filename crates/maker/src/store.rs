@@ -31,6 +31,8 @@ pub struct OfferRow {
     /// Striker's cosigner key (compressed hex) the offer pins for renewal.
     pub striker: String,
     pub renew_window: i64,
+    /// The renewal's fee cap (sats) the address commits to.
+    pub max_fee: u64,
     pub address: String,
     pub sats: u64,
     pub units: u64,
@@ -130,7 +132,7 @@ impl Store {
 
     pub async fn offer(&self, asset: &str) -> Result<Option<OfferRow>> {
         let row = sqlx::query!(
-            r#"SELECT asset, epoch, striker, renew_window, address, sats, units, state, coin
+            r#"SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin
                FROM offers WHERE asset = ?"#,
             asset
         )
@@ -143,6 +145,7 @@ impl Store {
                 epoch: uint(r.epoch, "epoch")?,
                 striker: r.striker,
                 renew_window: r.renew_window,
+                max_fee: uint(r.max_fee, "max_fee")?,
                 address: r.address,
                 sats: uint(r.sats, "sats")?,
                 units: uint(r.units, "units")?,
@@ -155,8 +158,9 @@ impl Store {
 
     /// Inserts or replaces the offer for its asset.
     pub async fn put_offer(&self, o: &OfferRow) -> Result<()> {
-        let (epoch, sats, units) = (
+        let (epoch, max_fee, sats, units) = (
             int(o.epoch, "epoch")?,
+            int(o.max_fee, "max_fee")?,
             int(o.sats, "sats")?,
             int(o.units, "units")?,
         );
@@ -164,17 +168,20 @@ impl Store {
         let updated = now();
         sqlx::query!(
             r#"INSERT INTO offers
-                 (asset, epoch, striker, renew_window, address, sats, units, state, coin, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 (asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin,
+                  updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT (asset) DO UPDATE SET
                  epoch = excluded.epoch, striker = excluded.striker,
-                 renew_window = excluded.renew_window, address = excluded.address,
+                 renew_window = excluded.renew_window, max_fee = excluded.max_fee,
+                 address = excluded.address,
                  sats = excluded.sats, units = excluded.units, state = excluded.state,
                  coin = excluded.coin, updated_at = excluded.updated_at"#,
             o.asset,
             epoch,
             o.striker,
             o.renew_window,
+            max_fee,
             o.address,
             sats,
             units,
@@ -314,6 +321,7 @@ mod tests {
             epoch: 2,
             striker: "02bb".into(),
             renew_window: 43_200,
+            max_fee: 1000,
             address: "tark1x".into(),
             sats: 100_000,
             units: 5,

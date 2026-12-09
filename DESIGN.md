@@ -135,13 +135,13 @@ funds new dust, and proceeds can immediately back offers on the other side.
 
 **Leaves**
 
-| Leaf            | Spend condition                                                                                                                                                               |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fill sell-BTC   | Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                                                      |
-| Fill sell-asset | Same, the other direction                                                                                                                                                     |
-| Owner           | Maker key: withdraw, re-price, epoch bump                                                                                                                                     |
-| Renew           | Striker only (`[striker, arkd, emulator]`): batch registration only, script and value preserved. Proven on a separate test covenant; the prototype adds it to the offer tree. |
-| Exit (L1)       | Maker key + CSV                                                                                                                                                               |
+| Leaf           | Spend condition                                                                                                                                                                                             |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fill `sellBtc` | The maker sells BTC for the asset. Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                                                 |
+| Fill `buyBtc`  | The maker buys BTC with the asset. Same checks                                                                                                                                                              |
+| Owner          | Maker key: withdraw, re-price, epoch bump                                                                                                                                                                   |
+| Renew          | Striker only (`[striker, arkd, emulator]`): batch registration only, script and assets preserved, value less at most `maxFee`. Proven on a separate test covenant; the prototype adds it to the offer tree. |
+| Exit (L1)      | Maker key + CSV                                                                                                                                                                                             |
 
 **Fill rules** for maker input `i`, change at its paired output (fixed index pairing, so two
 makers can never count one output):
@@ -278,7 +278,8 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
 
 - `OP_INSPECTINTENTMESSAGE` limits the leaf to batch-registration intents, with no on-chain
   outputs and Striker as the only cosigner.
-- `OP_TUNNEL` forces the paired output to keep the same script, value and assets.
+- `OP_TUNNEL` forces the paired output to keep the same script and assets, and the leaf checks
+  `out.value + maxFee ≥ in.value` (below).
 - The leaf also checks `OP_PUSHEXPIRY <window> OP_SUB OP_CHECKTIME OP_VERIFY`, so renewal is
   only possible inside the window, and pins Striker's tree-signer key as the only cosigner.
   That key must be stable: rotating it means every owner re-deposits. SDK ≥ 0.5.4 exports a
@@ -299,15 +300,19 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
   `inputType == 'vtxo' && expiry - now() > W ? amount * 0.002 : 0.0`. W is 2 505 216 s
   (≈ 29 days) on mainnet and 518 656 s (≈ 6 days) on Mutinynet, and `txFeeRate` is 0 on both
   (checked against `/v1/info`, 2026-11-17). So Striker renews only within the last W seconds
-  before expiry, and `OP_TUNNEL`'s exact-value rule holds. Striker reads the fee program at
-  runtime and skips renewal if it would cost anything.
-- **Fallback: a fee-capped Renew leaf** (`OP_TUNNEL` flags 5 plus `out.value ≥ in.value − maxFee`,
-  and exactly two proof outputs so the slack can only go to arkd as fee, never to an extra
-  output; with the leaf pinned to Striker's key, only Striker could make it overpay).
-  arkd's fee is `Σin − Σout`, so an exact-value renewal fails as soon as a server charges
-  anything (spike: `INTENT_INSUFFICIENT_FEE … got 0 min expected 200`). A change to the fee
-  program would otherwise strand covenant VTXOs. The spike renewed a sats + USD covenant through
-  a real batch this way.
+  before expiry, and an exact-value renewal costs nothing.
+- **A fee cap, `maxFee`, in the offer.** The operator can change the fee program at runtime
+  (admin API), and arkd's fee is `Σin − Σout`, so an exact-value renewal fails as soon as a
+  server charges anything (spike: `INTENT_INSUFFICIENT_FEE … got 0 min expected 200`) and would
+  strand every offer. The offer therefore takes a `maxFee` constructor value (sats, the maker's
+  choice per offer; the maker defaults to 1000, as Ark Labs' wallet does) and its renew function
+  checks `OP_TUNNEL` flags 5 (script and assets) plus `out.value + maxFee ≥ in.value`, the same
+  as Ark Labs' `DelegatedVtxo` executor contract. Striker pays arkd's fee from the coin, up to
+  the cap. On regtest arkd takes a renewal's shortfall as fee even when its program asks for
+  less (`harness/tests/30-renew`). Trust: only Striker can register a renewal, and it could add
+  an output of its own and keep up to `maxFee` per renewal; the spike's variant also pinned
+  exactly two proof outputs to rule that out, which would forbid renewing several offers in one
+  intent.
 
 ## 9. Fees
 

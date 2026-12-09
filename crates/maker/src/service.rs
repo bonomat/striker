@@ -100,6 +100,7 @@ impl Live {
             renew: wire::BookRenew {
                 striker: self.offer.renew_terms.striker.to_string(),
                 window: self.offer.renew_terms.renew_window.to_string(),
+                max_fee: self.offer.renew_terms.max_fee.to_string(),
             },
             quote: wire::BookQuote {
                 side: SIDE.function().into(),
@@ -187,6 +188,7 @@ impl Service {
                     "epoch": live.offer.quote_terms.epoch.to_string(),
                     "striker": live.offer.renew_terms.striker.to_string(),
                     "renewWindow": live.offer.renew_terms.renew_window.to_string(),
+                    "maxFee": live.offer.renew_terms.max_fee.to_string(),
                     "offerAddress": live.offer.instance.address().encode(),
                     "expiry": live.quote.expiry.to_string(),
                     "resumed": resumed,
@@ -204,23 +206,37 @@ impl Service {
 
     /// Resumes the offer from the store, or funds it from the wallet; then makes sure it has a
     /// live quote at the configured price. `true`: the offer was already resting.
+    ///
+    /// A stored offer keeps the `maxFee` its address commits to; a changed `maxFee` in the config
+    /// applies when the offer is next rested anew (at the next epoch).
     async fn rest(&mut self, o: &OfferConfig) -> Result<(Live, bool)> {
         let asset = o.asset.to_string();
         let cosigner = self.cosigner.to_string();
         let row = self.store.offer(&asset).await?;
-        let mut epoch = match &row {
+        let (mut epoch, max_fee) = match &row {
             Some(r) if r.striker != cosigner => {
                 return Err(Error(format!(
                     "offer {asset} pins Striker key {}, but this Striker is {cosigner}",
                     r.striker
                 )));
             }
-            Some(r) => r.epoch,
-            None => 0,
+            Some(r) => (r.epoch, r.max_fee),
+            None => (0, o.max_fee),
         };
         let mut offer = self
             .maker
-            .offer(&self.info, o.asset, epoch, self.cosigner)?;
+            .offer(&self.info, o.asset, epoch, self.cosigner, max_fee)?;
+        if let Some(r) = row
+            .as_ref()
+            .filter(|r| r.address != offer.instance.address().encode())
+        {
+            return Err(Error(format!(
+                "offer {asset}: the store's address {} is not this covenant's {} (stored under \
+                 another contract version?)",
+                r.address,
+                offer.instance.address().encode()
+            )));
+        }
         let mut coin = self.find_coin(&offer).await?;
         if coin.is_none() && row.as_ref().is_some_and(|r| r.state == OfferState::Resting) {
             // Filled out or withdrawn: rest anew under the next epoch.
@@ -230,7 +246,7 @@ impl Service {
             ));
             offer = self
                 .maker
-                .offer(&self.info, o.asset, epoch, self.cosigner)?;
+                .offer(&self.info, o.asset, epoch, self.cosigner, o.max_fee)?;
             coin = self.find_coin(&offer).await?;
         }
         let mut stored = OfferRow {
@@ -238,6 +254,7 @@ impl Service {
             epoch,
             striker: cosigner,
             renew_window: offer.renew_terms.renew_window,
+            max_fee: offer.renew_terms.max_fee,
             address: offer.instance.address().encode(),
             sats: o.sats,
             units: o.units,

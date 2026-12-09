@@ -18,6 +18,7 @@ use striker_contracts::offer::Quote;
 use striker_contracts::offer::QuoteTerms;
 use striker_contracts::offer::RenewTerms;
 use striker_contracts::offer::Side;
+use striker_contracts::offer::MAX_FEE;
 use striker_contracts::Operator;
 
 fn vectors() -> Json {
@@ -39,11 +40,21 @@ fn n(v: &Json, path: &str) -> u64 {
 }
 
 fn offer(v: &Json) -> Offer {
-    offer_with_asset(v, s(v, "inputs.asset"))
+    offer_with(v, s(v, "inputs.asset"), n(v, "inputs.maxFee"))
 }
 
-/// The vectors' instance with only the asset changed.
-fn offer_with_asset(v: &Json, asset: &str) -> Offer {
+/// The vectors' instance with only the asset and the renewal's fee cap changed.
+fn offer_with(v: &Json, asset: &str, max_fee: u64) -> Offer {
+    try_offer(v, asset, max_fee).expect("offer instantiates")
+}
+
+// A malformed vector panics, as everywhere in this test; the result is `Offer::new`'s alone.
+#[allow(clippy::unwrap_in_result)]
+fn try_offer(
+    v: &Json,
+    asset: &str,
+    max_fee: u64,
+) -> Result<Offer, striker_contracts::loader::Error> {
     let operator = Operator {
         key: XOnlyPublicKey::from_str(s(v, "inputs.operatorKey")).expect("operator key"),
         exit_delay_seconds: n(v, "inputs.exitDelaySeconds") as u32,
@@ -56,11 +67,11 @@ fn offer_with_asset(v: &Json, asset: &str) -> Offer {
         RenewTerms {
             striker: PublicKey::from_str(s(v, "inputs.striker")).expect("striker key"),
             renew_window: n(v, "inputs.renewWindow") as i64,
+            max_fee,
         },
         operator,
         Network::Regtest,
     )
-    .expect("offer instantiates")
 }
 
 fn terms(v: &Json) -> QuoteTerms {
@@ -77,7 +88,7 @@ fn quote(v: &Json, at: &str) -> Quote {
         side: if f("side") == 0 {
             Side::SellBtc
         } else {
-            Side::SellUsd
+            Side::BuyBtc
         },
         rate_num: f("rateNum"),
         rate_den: f("rateDen"),
@@ -144,7 +155,7 @@ fn asset_group_index_at_the_script_number_sign_boundary() {
     let high = &v["highGroupIndex"];
     let asset = s(high, "asset");
     assert!(asset.ends_with("0080"), "group index 0x8000 (u16 LE)");
-    let o = offer_with_asset(&v, asset);
+    let o = offer_with(&v, asset, n(&v, "inputs.maxFee"));
     check_instance(&o, high);
     let t = QuoteTerms {
         asset: asset.into(),
@@ -155,9 +166,40 @@ fn asset_group_index_at_the_script_number_sign_boundary() {
         s(high, "quoteTagHash.sellBtc")
     );
     assert_eq!(
-        hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
-        s(high, "quoteTagHash.sellUsd")
+        hex::encode(quote_tag_hash(&t, Side::BuyBtc).expect("tag")),
+        s(high, "quoteTagHash.buyBtc")
     );
+}
+
+/// A non-zero `maxFee` is pushed into the renew script; only that script, the tree and the
+/// address change.
+#[test]
+fn renewal_fee_cap() {
+    let v = vectors();
+    let capped = &v["nonZeroMaxFee"];
+    let max_fee = n(capped, "maxFee");
+    assert!(max_fee > 0);
+    let o = offer_with(&v, s(&v, "inputs.asset"), max_fee);
+    check_instance(&o, capped);
+    assert_ne!(
+        s(capped, "arkadeScripts.renew"),
+        s(&v, "arkadeScripts.renew")
+    );
+    assert_eq!(
+        s(capped, "arkadeScripts.sellBtc"),
+        s(&v, "arkadeScripts.sellBtc")
+    );
+}
+
+/// `maxFee` is range-checked like the other fields: at most Bitcoin's supply in sats.
+#[test]
+fn max_fee_out_of_range_is_refused() {
+    let v = vectors();
+    let asset = s(&v, "inputs.asset");
+    for bad in [MAX_FEE + 1, u64::MAX] {
+        assert!(try_offer(&v, asset, bad).is_err(), "max fee {bad} accepted");
+    }
+    assert!(try_offer(&v, asset, MAX_FEE).is_ok());
 }
 
 #[test]
@@ -169,8 +211,8 @@ fn quote_tags() {
         s(&v, "quoteTagHash.sellBtc")
     );
     assert_eq!(
-        hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
-        s(&v, "quoteTagHash.sellUsd")
+        hex::encode(quote_tag_hash(&t, Side::BuyBtc).expect("tag")),
+        s(&v, "quoteTagHash.buyBtc")
     );
 }
 
@@ -212,8 +254,8 @@ fn check_quote(v: &Json, at: &str, side: Side) {
 }
 
 #[test]
-fn sell_usd_quote_digest_signature_and_witness() {
-    check_quote(&vectors(), "quote", Side::SellUsd);
+fn buy_btc_quote_digest_signature_and_witness() {
+    check_quote(&vectors(), "quote", Side::BuyBtc);
 }
 
 #[test]

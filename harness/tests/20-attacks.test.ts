@@ -5,7 +5,7 @@
 import { schnorr } from '@noble/curves/secp256k1.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { type OfferContract, offerContract, type Quote, SELL_USD, signQuote } from '../../contracts/offer.js';
+import { BUY_BTC, type OfferContract, offerContract, type Quote, signQuote } from '../../contracts/offer.js';
 import {
   assetOf,
   coinsAt,
@@ -46,6 +46,7 @@ before(async () => {
       asset: usd.assetId,
       striker: unhex(m.striker),
       renewWindow: BigInt(m.renewWindow),
+      maxFee: BigInt(m.maxFee),
     },
     { key: unhex(env.info.signerPubkey).slice(-32), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
   );
@@ -82,12 +83,12 @@ interface Fill {
   /** Where the maker's change goes (default: the offer itself). */
   changeScript?: Uint8Array;
 }
-/** A taker buying the asset from the offer: input 0 the offer (sellUsd), input 1 the taker's coin;
+/** A taker buying the asset from the offer: input 0 the offer (buyBtc), input 1 the taker's coin;
  * output 0 the maker's change, output 1 the taker. */
 async function fill(f: Fill = {}) {
   const sold = f.sold ?? 10n * UNIT, paid = f.paid ?? owed(sold);
   const quote: Quote = {
-    side: SELL_USD,
+    side: BUY_BTC,
     rateNum: PRICE.num,
     rateDen: PRICE.den,
     floor: 0n,
@@ -102,9 +103,9 @@ async function fill(f: Fill = {}) {
     {
       coin: maker,
       tapTree: offer.tree.encode(),
-      tapLeafScript: offer.leaf('sellUsd'),
-      script: offer.fill[SELL_USD],
-      witness: offer.fillWitness(SELL_USD, signed.message, signed.signature),
+      tapLeafScript: offer.leaf('buyBtc'),
+      script: offer.fill[BUY_BTC],
+      witness: offer.fillWitness(BUY_BTC, signed.message, signed.signature),
     },
     taker,
   ];
@@ -185,7 +186,7 @@ test('two coins of one offer cannot both count one change output (index pairing)
     (await coinsAt(env, sut.makers[0]!.offerAddress))
       .find(c => assetOf(c, usd.assetId) === 20n * UNIT), 'second offer coin');
   const quote: Quote = {
-    side: SELL_USD,
+    side: BUY_BTC,
     rateNum: PRICE.num,
     rateDen: PRICE.den,
     floor: 0n,
@@ -197,9 +198,9 @@ test('two coins of one offer cannot both count one change output (index pairing)
   const covenant = (coin: typeof first): TxInput => ({
     coin,
     tapTree: offer.tree.encode(),
-    tapLeafScript: offer.leaf('sellUsd'),
-    script: offer.fill[SELL_USD],
-    witness: offer.fillWitness(SELL_USD, signed.message, signed.signature),
+    tapLeafScript: offer.leaf('buyBtc'),
+    script: offer.fill[BUY_BTC],
+    witness: offer.fillWitness(BUY_BTC, signed.message, signed.signature),
   });
   const sold = 10n * UNIT, paid = owed(sold);
   const built = await buildTx(

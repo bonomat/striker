@@ -16,4 +16,4 @@ pub mod wallet;
 use striker_contracts::offer::Side;
 
 /// The side makers quote: they sell the asset for sats (Striker's taker orders spend this leaf).
-pub const SIDE: Side = Side::SellUsd;
+pub const SIDE: Side = Side::BuyBtc;

@@ -63,11 +63,11 @@ breaking changes are fine until it ships. Makers (`crates/maker`) rest their off
       "maker": "<x-only key>",
       "epoch": "0",
       "asset": "<asset id>",
-      "renew": { "striker": "02…", "window": "43200" },
+      "renew": { "striker": "02…", "window": "43200", "maxFee": "1000" },
       "coin": { "txid": "…", "vout": 0, "sats": "100000", "units": "100000000000" },
       "quotes": [
         {
-          "side": "sellUsd",
+          "side": "buyBtc",
           "rate": { "num": "1", "den": "100000" },
           "floor": "0",
           "minFill": "100000000",
@@ -91,7 +91,7 @@ WebSocket (§6, topic `book`) so clients can keep the top of the book locally.
 `POST /v1/offers`
 
 A maker that has moved its liquidity into its offer covenant (`contracts/offer.ark` for its key,
-`epoch`, `asset`, Striker's `cosigner` key and the renew window) rests it with Striker, or
+`epoch`, `asset`, Striker's `cosigner` key, the renew window and its `maxFee`) rests it with Striker, or
 replaces its quote:
 
 ```json
@@ -99,9 +99,9 @@ replaces its quote:
   "maker": "<x-only key>",
   "epoch": "0",
   "asset": "<asset id>",
-  "renew": { "striker": "02…", "window": "43200" },
+  "renew": { "striker": "02…", "window": "43200", "maxFee": "1000" },
   "quote": {
-    "side": "sellUsd",
+    "side": "buyBtc",
     "rate": { "num": "1", "den": "100000" },
     "floor": "0",
     "minFill": "1",
@@ -117,7 +117,11 @@ replaces its quote:
   else can rest or re-quote a maker's offer.
 - `renew.striker` must be this Striker's `cosigner` (§2) and `renew.window` `43200`: Striker
   only books offers it can renew.
-- Only `sellUsd` quotes are served (the side taker orders fill). The quote must outlive the
+- `renew.maxFee` is the maker's cap, in sats, on what a renewal may take from the offer's coin as
+  arkd's intent fee (at most 2 100 000 000 000 000). It is a constructor value of the covenant, so
+  it is part of the address; the renew function refuses a renewed coin worth less than the input
+  minus `maxFee`. With `0`, renewal works only while arkd charges nothing for it.
+- Only `buyBtc` quotes are served (the side taker orders fill). The quote must outlive the
   matching margin (60 s) or it is refused with `quote_expired`.
 - **Striker finds the coin itself:** the largest unspent coin at the offer's address on the
   indexer (`404 unknown_coin` if there is none). From then on Striker tracks the coin through its

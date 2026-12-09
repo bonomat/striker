@@ -15,7 +15,7 @@
       "type": "bytes32"
     },
     {
-      "name": "tagSellUsd",
+      "name": "tagBuyBtc",
       "type": "bytes32"
     },
     {
@@ -28,6 +28,10 @@
     },
     {
       "name": "renewWindow",
+      "type": "int"
+    },
+    {
+      "name": "maxFee",
       "type": "int"
     }
   ],
@@ -220,7 +224,7 @@
       ]
     },
     {
-      "name": "sellUsd",
+      "name": "buyBtc",
       "arkade": {
         "inputs": [
           {
@@ -235,7 +239,7 @@
         "asm": [
           "<asset.gidx>",
           "<asset.txid>",
-          "<tagSellUsd>",
+          "<tagBuyBtc>",
           "OP_PUSHCURRENTINPUTINDEX",
           "OP_2OVER",
           "OP_SWAP",
@@ -380,7 +384,7 @@
       },
       "leaves": [
         {
-          "name": "sellUsd",
+          "name": "buyBtc",
           "witness": [
             {
               "name": "operatorSig",
@@ -398,7 +402,7 @@
           "asm": [
             "<OPERATOR_KEY>",
             "OP_CHECKSIGVERIFY",
-            "<OPERATOR_KEY:sellUsd>",
+            "<OPERATOR_KEY:buyBtc>",
             "OP_CHECKSIG"
           ]
         }
@@ -427,7 +431,15 @@
           "OP_PUSHCURRENTINPUTINDEX",
           "1",
           "OP_SUB",
-          "7",
+          "OP_DUP",
+          "OP_INSPECTOUTPUTVALUE",
+          "<maxFee>",
+          "OP_ADD",
+          "OP_PUSHCURRENTINPUTINDEX",
+          "OP_INSPECTINPUTVALUE",
+          "OP_GREATERTHANOREQUAL",
+          "OP_VERIFY",
+          "5",
           "0",
           "OP_TUNNEL",
           "OP_VERIFY",
@@ -525,11 +537,11 @@
       ]
     }
   ],
-  "codeHash": "sha256:5d5efde51e8a946329402ecc1e8e04f9387a429cada4668dcb99362c8b670f8f",
+  "codeHash": "sha256:f105ab99a18a059d573d360fb13fd154933008608a468582f0d02fcf6a2b2c39",
   "source": {
     "entry": "offer.ark",
     "files": {
-      "offer.ark": "// Striker offer covenant: a maker's resting liquidity (sats and one asset) that anyone may fill at\n// the maker's signed price, and only the maker can withdraw. A port of the spike's hand-written\n// Fill script (spike/offer.ts `fillScript`): same checks, same order.\n//\n// Spend paths, in tree order:\n//   sellBtc  the maker sells sats for the asset    (operator-enforced, arkd co-signs)\n//   sellUsd  the maker sells the asset for sats    (operator-enforced, arkd co-signs)\n//   renew    Striker moves the offer, unchanged, into a new batch before it expires\n//   owner    maker + operator: withdraw, re-price (epoch bump)\n//   exit     maker alone after the operator's unilateral exit delay\n//\n// A fill spends this output at input i and returns the maker's change at output i. The quote is\n// signed by the maker off-chain and passed in the witness; it never touches the address.\n//\n// Quote (40 bytes, every field u64 LE < 2^63):\n//   [0,8) rate_num  [8,16) rate_den  [16,24) floor  [24,32) min_fill  [32,40) expiry (unix s)\n// A fill must pay received × rate_den ≥ sold × rate_num, leave ≥ floor of the sold asset,\n// sell ≥ min_fill, and land before expiry.\n//\n// The maker's key, the epoch, the asset and the side are bound by the BIP340 tag of the quote\n// signature, SHA256(\"striker/quote/v2\" ‖ maker ‖ epoch u64 LE ‖ asset id (34) ‖ side), passed in\n// precomputed per side. A new epoch is a new address, which voids every quote for the old one.\n//\n// Renewal: the offer has no single owner online to sign a batch intent, so Striker (the\n// `striker` key, in the leaf so nobody else can register a renewal and lock the offer against\n// fills) renews it within `renewWindow` seconds of its expiry. The renewed output keeps the\n// script, value and assets exactly, and Striker's tree-signer key (`cosigner`, as the intent\n// message spells it: hex of the 33-byte key) must be the batch's only cosigner.\n\ncontract Offer(\n  pubkey maker,\n  AssetId asset,\n  bytes32 tagSellBtc,\n  bytes32 tagSellUsd,\n  pubkey striker,\n  bytes cosigner,\n  int renewWindow\n) {\n  @allow(unsigned-spend-path, \"anyone may fill; the maker's quote signature and price checks authorize it\")\n  @allow(output-script-unchecked, \"the change output's script is pinned by this.tunnel in fill()\")\n  function sellBtc(signature quoteSig, bytes quote) {\n    fill(quoteSig, quote, tagSellBtc, tx.input.current.value, tx.outputs[this.activeInputIndex].value,\n      tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount);\n  }\n  function sellBtc(signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([operator, tweak(operator, sellBtc)], [operatorSig, scriptSig]));\n  }\n\n  @allow(unsigned-spend-path, \"anyone may fill; the maker's quote signature and price checks authorize it\")\n  @allow(output-script-unchecked, \"the change output's script is pinned by this.tunnel in fill()\")\n  function sellUsd(signature quoteSig, bytes quote) {\n    fill(quoteSig, quote, tagSellUsd,\n      tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.input.current.value, tx.outputs[this.activeInputIndex].value);\n  }\n  function sellUsd(signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([operator, tweak(operator, sellUsd)], [operatorSig, scriptSig]));\n  }\n\n  @allow(unsigned-spend-path, \"its leaf requires Striker's signature; the script pins the renewed output\")\n  function renew() {\n    requireRenewal(renewWindow, {script: true, value: true, assets: true});\n    require(tx.proof.field(\"cosigners_public_keys.0\") == cosigner, \"Striker cosigns the batch tree\");\n    require(!tx.proof.has(\"cosigners_public_keys.1\"), \"no other cosigner\");\n  }\n  function renew(signature strikerSig, signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([striker, operator, tweak(operator, renew)], [strikerSig, operatorSig, scriptSig]));\n  }\n\n  function owner(signature makerSig, signature operatorSig) tapscript {\n    require(checkMultisig([maker, operator], [makerSig, operatorSig]));\n  }\n\n  function exit(signature makerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(makerSig, maker));\n  }\n\n  /** One fill against the maker's signed quote. `sell*` is the balance the maker sells (on this\n   * input and its change output), `buy*` the one it is paid in. */\n  private function fill(signature quoteSig, bytes quote, bytes32 tag, int sellIn, int sellOut, int buyIn, int buyOut) {\n    // Offchain only: `this.expiry` fails without a virtual output's expiry (an onchain spend),\n    // and a proof that registers for a batch carries a message type. Either would hand back a\n    // co-signature usable after the quote expired; only a one-shot submitted tx remains.\n    require(this.expiry > 0, \"offchain only: no expiry\");\n    require(!tx.proof.has(\"type\"), \"offchain only: not in a batch intent\");\n\n    // The quote is the maker's: BIP340 over tagged_hash(tag, quote).\n    require(checkSigFromStack(quoteSig, maker, sha256(cat(cat(tag, tag), quote))), \"quote signature\");\n    require(size(quote) == 40, \"quote length\");\n    require(!checkTime(bytes2int(substr(quote, 32, 8))), \"quote expired\");\n\n    // The floor may be 0, so check its top bit directly: a set bit would read as negative.\n    require(bytes2uint(substr(quote, 23, 1)) < 128, \"floor out of range\");\n    require(sellOut >= bytes2int(substr(quote, 16, 8)), \"below floor\");\n    int sold = sellIn - sellOut;\n    int minFill = bytes2int(substr(quote, 24, 8));\n    require(minFill > 0, \"min_fill out of range\");\n    require(sold >= minFill, \"below min_fill\");\n\n    int rateNum = bytes2int(substr(quote, 0, 8));\n    int rateDen = bytes2int(substr(quote, 8, 8));\n    require(rateNum > 0, \"rate_num out of range\");\n    require(rateDen > 0, \"rate_den out of range\");\n    int received = buyOut - buyIn;\n    require(received * rateDen >= sold * rateNum, \"below the maker's price\");\n\n    // The change keeps this exact script and every other asset; its sats and this asset were\n    // checked above.\n    require(this.tunnel(this.activeInputIndex, {script: true, value: false, assets: true}, [asset]), \"change\");\n  }\n}\n"
+      "offer.ark": "// Striker offer covenant: a maker's resting liquidity (sats and one asset) that anyone may fill at\n// the maker's signed price, and only the maker can withdraw. A port of the spike's hand-written\n// Fill script (spike/offer.ts `fillScript`): same checks, same order.\n//\n// Spend paths, in tree order:\n//   sellBtc  the maker sells sats for the asset    (operator-enforced, arkd co-signs)\n//   buyBtc   the maker sells the asset for sats    (operator-enforced, arkd co-signs)\n//   renew    Striker moves the offer into a new batch before it expires (less arkd's fee ≤ maxFee)\n//   owner    maker + operator: withdraw, re-price (epoch bump)\n//   exit     maker alone after the operator's unilateral exit delay\n//\n// A fill spends this output at input i and returns the maker's change at output i. The quote is\n// signed by the maker off-chain and passed in the witness; it never touches the address.\n//\n// Quote (40 bytes, every field u64 LE < 2^63):\n//   [0,8) rate_num  [8,16) rate_den  [16,24) floor  [24,32) min_fill  [32,40) expiry (unix s)\n// A fill must pay received × rate_den ≥ sold × rate_num, leave ≥ floor of the sold asset,\n// sell ≥ min_fill, and land before expiry.\n//\n// The maker's key, the epoch, the asset and the side are bound by the BIP340 tag of the quote\n// signature, SHA256(\"striker/quote/v2\" ‖ maker ‖ epoch u64 LE ‖ asset id (34) ‖ side), passed in\n// precomputed per side. A new epoch is a new address, which voids every quote for the old one.\n//\n// Renewal: the offer has no single owner online to sign a batch intent, so Striker (the\n// `striker` key, in the leaf so nobody else can register a renewal and lock the offer against\n// fills) renews it within `renewWindow` seconds of its expiry. The renewed output keeps the\n// script and assets exactly and at least the input's value less `maxFee` sats (the maker's cap on\n// arkd's intent fee, as in Ark Labs' DelegatedVtxo), and Striker's tree-signer key (`cosigner`, as\n// the intent message spells it: hex of the 33-byte key) must be the batch's only cosigner.\n\ncontract Offer(\n  pubkey maker,\n  AssetId asset,\n  bytes32 tagSellBtc,\n  bytes32 tagBuyBtc,\n  pubkey striker,\n  bytes cosigner,\n  int renewWindow,\n  int maxFee\n) {\n  @allow(unsigned-spend-path, \"anyone may fill; the maker's quote signature and price checks authorize it\")\n  @allow(output-script-unchecked, \"the change output's script is pinned by this.tunnel in fill()\")\n  function sellBtc(signature quoteSig, bytes quote) {\n    fill(quoteSig, quote, tagSellBtc, tx.input.current.value, tx.outputs[this.activeInputIndex].value,\n      tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount);\n  }\n  function sellBtc(signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([operator, tweak(operator, sellBtc)], [operatorSig, scriptSig]));\n  }\n\n  @allow(unsigned-spend-path, \"anyone may fill; the maker's quote signature and price checks authorize it\")\n  @allow(output-script-unchecked, \"the change output's script is pinned by this.tunnel in fill()\")\n  function buyBtc(signature quoteSig, bytes quote) {\n    fill(quoteSig, quote, tagBuyBtc,\n      tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount,\n      tx.input.current.value, tx.outputs[this.activeInputIndex].value);\n  }\n  function buyBtc(signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([operator, tweak(operator, buyBtc)], [operatorSig, scriptSig]));\n  }\n\n  @allow(unsigned-spend-path, \"its leaf requires Striker's signature; the script pins the renewed output\")\n  function renew() {\n    // `requireRenewal(renewWindow, {script: true, value: true, assets: true})`, inlined so the\n    // value may shrink by up to `maxFee` (arkd's fee is Σin − Σout of the intent): the same window\n    // and intent checks, then the value cap on the paired output (proof output i-1, since proof\n    // input 0 is the BIP322 message input), then OP_TUNNEL on script and assets only.\n    require(checkTime(this.expiry - renewWindow), \"renewal window\");\n    require(tx.proof.field(\"type\") == \"register\", \"batch registration only\");\n    require(tx.proof.field(\"onchain_output_indexes\") == \"[]\", \"no onchain output\");\n    int renewed = this.activeInputIndex - 1;\n    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value, \"fee within maxFee\");\n    require(this.tunnel(renewed, {script: true, value: false, assets: true}), \"renewed output\");\n    require(tx.proof.field(\"cosigners_public_keys.0\") == cosigner, \"Striker cosigns the batch tree\");\n    require(!tx.proof.has(\"cosigners_public_keys.1\"), \"no other cosigner\");\n  }\n  function renew(signature strikerSig, signature operatorSig, signature scriptSig) tapscript {\n    require(checkMultisig([striker, operator, tweak(operator, renew)], [strikerSig, operatorSig, scriptSig]));\n  }\n\n  function owner(signature makerSig, signature operatorSig) tapscript {\n    require(checkMultisig([maker, operator], [makerSig, operatorSig]));\n  }\n\n  function exit(signature makerSig) tapscript {\n    require(older(operatorExitDelay));\n    require(checkSig(makerSig, maker));\n  }\n\n  /** One fill against the maker's signed quote. `sell*` is the balance the maker sells (on this\n   * input and its change output), `buy*` the one it is paid in. */\n  private function fill(signature quoteSig, bytes quote, bytes32 tag, int sellIn, int sellOut, int buyIn, int buyOut) {\n    // Offchain only: `this.expiry` fails without a virtual output's expiry (an onchain spend),\n    // and a proof that registers for a batch carries a message type. Either would hand back a\n    // co-signature usable after the quote expired; only a one-shot submitted tx remains.\n    require(this.expiry > 0, \"offchain only: no expiry\");\n    require(!tx.proof.has(\"type\"), \"offchain only: not in a batch intent\");\n\n    // The quote is the maker's: BIP340 over tagged_hash(tag, quote).\n    require(checkSigFromStack(quoteSig, maker, sha256(cat(cat(tag, tag), quote))), \"quote signature\");\n    require(size(quote) == 40, \"quote length\");\n    require(!checkTime(bytes2int(substr(quote, 32, 8))), \"quote expired\");\n\n    // The floor may be 0, so check its top bit directly: a set bit would read as negative.\n    require(bytes2uint(substr(quote, 23, 1)) < 128, \"floor out of range\");\n    require(sellOut >= bytes2int(substr(quote, 16, 8)), \"below floor\");\n    int sold = sellIn - sellOut;\n    int minFill = bytes2int(substr(quote, 24, 8));\n    require(minFill > 0, \"min_fill out of range\");\n    require(sold >= minFill, \"below min_fill\");\n\n    int rateNum = bytes2int(substr(quote, 0, 8));\n    int rateDen = bytes2int(substr(quote, 8, 8));\n    require(rateNum > 0, \"rate_num out of range\");\n    require(rateDen > 0, \"rate_den out of range\");\n    int received = buyOut - buyIn;\n    require(received * rateDen >= sold * rateNum, \"below the maker's price\");\n\n    // The change keeps this exact script and every other asset; its sats and this asset were\n    // checked above.\n    require(this.tunnel(this.activeInputIndex, {script: true, value: false, assets: true}, [asset]), \"change\");\n  }\n}\n"
     }
   },
   "compiler": {
@@ -539,6 +551,6 @@
       "optimize": true
     }
   },
-  "updatedAt": "2026-12-09T04:32:28.355536445+00:00",
-  "fingerprint": "sha256:9060e6e9c34b961d77622e1fb98958c609bc81851d49c538102d1184951b0e16"
+  "updatedAt": "2026-12-09T23:06:43.176568517+00:00",
+  "fingerprint": "sha256:2be8d26b737b74d62c22a40b3df353ca13a8b5ee29d28bc8aeb792dc35834efe"
 }

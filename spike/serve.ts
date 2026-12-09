@@ -44,7 +44,7 @@ try {
 
   // arkd co-signs the Fill leaves (nonce-v2 deposits); the maker rests its liquidity on the offer.
   // Striker renews the offer with its own key as the batch's tree signer.
-  const renew = { striker: secp256k1.getPublicKey(unhex(cfg.striker.secretHex), true), renewWindow: 43_200n };
+  const renew = { striker: secp256k1.getPublicKey(unhex(cfg.striker.secretHex), true), renewWindow: 43_200n, maxFee: 0n };
   const offer = offerTree(chain, maker.publicKey, 0n, m.assetId, BigInt(chain.info.unilateralExitDelay), 'arkd', renew);
   const fundTxid = await maker.wallet.send({ address: offer.address, amount: Number(offerSats), assets: [{ assetId: m.assetId, amount: offerUnits }] });
   const coin = await coinAt(chain, offer.tree, fundTxid);

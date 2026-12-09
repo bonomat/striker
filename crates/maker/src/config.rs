@@ -19,6 +19,9 @@ use striker_common::Result;
 pub const QUOTE_TTL_SECS: u64 = 600;
 /// Default interval between checks of the quotes, the book and the config file, in seconds.
 pub const POLL_SECS: u64 = 5;
+/// Default cap, in sats, on what a renewal of the offer may pay arkd as intent fee: Ark Labs'
+/// wallet uses the same for its delegated renewals.
+pub const MAX_FEE: u64 = 1000;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +53,8 @@ pub struct OfferFile {
     /// Liquidity moved into the offer when it is first rested.
     pub sats: String,
     pub units: String,
+    /// The most sats a renewal may take from the offer's coin as arkd's fee (default 1000).
+    pub max_fee: Option<String>,
 }
 
 /// A parsed, checked configuration.
@@ -71,6 +76,7 @@ pub struct OfferConfig {
     pub price: Price,
     pub sats: u64,
     pub units: u64,
+    pub max_fee: u64,
 }
 
 /// What a quote says about price; a change re-signs the quote.
@@ -121,6 +127,10 @@ impl Config {
                 },
                 sats: amount(&o.sats, &what("sats"))?,
                 units: amount(&o.units, &what("units"))?,
+                max_fee: match &o.max_fee {
+                    Some(f) => amount(f, &what("maxFee"))?,
+                    None => MAX_FEE,
+                },
             };
             let p = offer.price;
             if p.rate_num == 0 || p.rate_den == 0 || p.min_fill == 0 {
@@ -128,6 +138,9 @@ impl Config {
                     "{}: rate and minFill must be positive",
                     what("")
                 )));
+            }
+            if offer.max_fee > striker_contracts::offer::MAX_FEE {
+                return Err(Error(format!("{}: out of range", what("maxFee"))));
             }
             if offers.iter().any(|x| x.asset == offer.asset) {
                 return Err(Error(format!("{}: one offer per asset", what("assetId"))));
@@ -169,6 +182,21 @@ mod tests {
         assert_eq!(c.quote_ttl_secs, QUOTE_TTL_SECS);
         assert_eq!(c.offers[0].price.rate_den, 100_000);
         assert_eq!(c.offers[0].units, 5);
+        assert_eq!(c.offers[0].max_fee, MAX_FEE);
+    }
+
+    #[test]
+    fn reads_a_max_fee_per_offer() {
+        let with = |fee: &str| {
+            config("").replace(
+                r#""units":"5""#,
+                &format!(r#""units":"5","maxFee":"{fee}""#),
+            )
+        };
+        let c = Config::parse(&with("0")).expect("parses");
+        assert_eq!(c.offers[0].max_fee, 0);
+        assert!(Config::parse(&with("-1")).is_err());
+        assert!(Config::parse(&with("2100000000000001")).is_err());
     }
 
     #[test]

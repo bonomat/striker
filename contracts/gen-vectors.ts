@@ -4,6 +4,7 @@
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
+  BUY_BTC,
   encodeQuote,
   type OfferContract,
   offerContract,
@@ -12,7 +13,6 @@ import {
   quoteDigest,
   quoteTagHash,
   SELL_BTC,
-  SELL_USD,
 } from './offer.js';
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -21,8 +21,8 @@ const key = (n: number) => new Uint8Array(32).fill(n);
 /** Everything the contract derives from its constructor values, without a quote. */
 function instanceVectors(terms: OfferTerms, c: OfferContract, operatorKey: Uint8Array) {
   return {
-    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), sellUsd: hex(quoteTagHash(terms, SELL_USD)) },
-    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), sellUsd: hex(c.arkade.sellUsd!), renew: hex(c.renew) },
+    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), buyBtc: hex(quoteTagHash(terms, BUY_BTC)) },
+    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), buyBtc: hex(c.arkade.buyBtc!), renew: hex(c.renew) },
     leaves: Object.entries(c.leafScripts).map(([name, script]) => ({ name, script: hex(script) })),
     pkScript: hex(c.tree.pkScript),
     address: c.address('tark', operatorKey),
@@ -53,10 +53,11 @@ export function offerVectors() {
     asset: hex(key(0x0c)) + '0100',
     striker: secp256k1.getPublicKey(key(0x0d), true),
     renewWindow: 43_200n,
+    maxFee: 0n,
   };
   const c = offerContract(terms, operator);
-  const sellUsd: Quote = {
-    side: SELL_USD,
+  const buyBtc: Quote = {
+    side: BUY_BTC,
     rateNum: 1n,
     rateDen: 100_000n,
     floor: 0n,
@@ -74,9 +75,11 @@ export function offerVectors() {
   // Group index 0x8000 is the first that needs three bytes as a script number (its top bit would
   // read as a sign in two), so the `.gidx` push must be minimal-encoded the same by both loaders.
   const high = { ...terms, asset: hex(key(0x0c)) + '0080' };
+  // A renewal that may pay arkd's fee: `maxFee` is pushed into the renew script (OP_0 when zero).
+  const feeCapped = { ...terms, maxFee: 1_000n };
   return {
     description:
-      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order. `highGroupIndex` is the same instance with only the asset changed.',
+      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order. `highGroupIndex` is the same instance with only the asset changed, `nonZeroMaxFee` with only maxFee changed.',
     inputs: {
       operatorKey: hex(operator.key),
       exitDelaySeconds: operator.exitDelaySeconds.toString(),
@@ -85,13 +88,18 @@ export function offerVectors() {
       asset: terms.asset,
       striker: hex(terms.striker),
       renewWindow: terms.renewWindow.toString(),
+      maxFee: terms.maxFee.toString(),
     },
     ...instanceVectors(terms, c, operator.key),
-    quote: quoteVectors(terms, c, sellUsd, makerSecret),
+    quote: quoteVectors(terms, c, buyBtc, makerSecret),
     quoteSellBtc: quoteVectors(terms, c, sellBtc, makerSecret),
     highGroupIndex: {
       asset: high.asset,
       ...instanceVectors(high, offerContract(high, operator), operator.key),
+    },
+    nonZeroMaxFee: {
+      maxFee: feeCapped.maxFee.toString(),
+      ...instanceVectors(feeCapped, offerContract(feeCapped, operator), operator.key),
     },
   };
 }

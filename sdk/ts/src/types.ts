@@ -20,7 +20,7 @@ export interface Info {
 }
 
 export interface BookQuote {
-  side: 'sellBtc' | 'sellUsd';
+  side: 'sellBtc' | 'buyBtc';
   rate: Rate;
   floor: string;
   minFill: string;
@@ -32,7 +32,7 @@ export interface BookOffer {
   maker: string;
   epoch: string;
   asset: string;
-  renew: { striker: string; window: string };
+  renew: { striker: string; window: string; maxFee: string };
   coin: { txid: string; vout: number; sats: string; units: string };
   quotes: BookQuote[];
 }

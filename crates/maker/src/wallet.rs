@@ -97,13 +97,15 @@ impl Maker {
         }
     }
 
-    /// The offer covenant for this maker at `epoch`, renewable by `striker`.
+    /// The offer covenant for this maker at `epoch`, renewable by `striker` for a fee of at most
+    /// `max_fee` sats.
     pub fn offer(
         &self,
         info: &Info,
         asset: AssetId,
         epoch: u64,
         striker: PublicKey,
+        max_fee: u64,
     ) -> Result<Offer> {
         Offer::new(
             QuoteTerms {
@@ -114,6 +116,7 @@ impl Maker {
             RenewTerms {
                 striker,
                 renew_window: RENEW_WINDOW,
+                max_fee,
             },
             Operator {
                 key: info.signer_pk.x_only_public_key().0,

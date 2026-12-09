@@ -1,10 +1,10 @@
 // The offer covenant's other spend paths on arkd, at the contract level (no SUT): the harness holds
 // the maker's key, rests liquidity at the offer address itself and plays the taker, honest or not.
 //
-//   sellBtc  the maker sells sats for the asset. Not a mirror of sellUsd: the introspection
+//   sellBtc  the maker sells sats for the asset. Not a mirror of buyBtc: the introspection
 //            arguments come in the other order, and a pure-sats offer holds none of the asset, so
 //            the fill relies on the asset lookup on the maker's input reading 0.
-//   sellUsd  with `sold × rate_num` far above 2^64: arkd's VM must compare the products exactly.
+//   buyBtc   with `sold × rate_num` far above 2^64: arkd's VM must compare the products exactly.
 //   owner    the maker withdraws with arkd's co-signature.
 // The exit leaf needs an L1 unroll and the CSV delay in wall-clock time: harness/slow/.
 import { SingleKey, type VirtualCoin } from '@arkade-os/sdk';
@@ -12,11 +12,11 @@ import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import {
+  BUY_BTC,
   type OfferContract,
   offerContract,
   type Quote,
   SELL_BTC,
-  SELL_USD,
   type Side,
   signQuote,
 } from '../../contracts/offer.js';
@@ -44,7 +44,7 @@ const owed = (sold: bigint, r: { num: bigint; den: bigint }) => (sold * r.num + 
 // sellBtc: 100 000.3 USD/BTC, i.e. 100 000.3 units (8 decimals) per sat; den > 1 so rounding counts.
 const BTC_PRICE = { num: 1_000_003n, den: 10n };
 const BTC_OFFER_SATS = 200_000n;
-// sellUsd with products of ~2^76: 10 USD for 10 000 sats. Wrapped to 64 bits, the product for a fill
+// buyBtc with products of ~2^76: 10 USD for 10 000 sats. Wrapped to 64 bits, the product for a fill
 // one sat short would compare as enough (checked below), so only exact big-integer products refuse it.
 const BIG_PRICE = { num: 90_000_000_000_000n, den: 9_000_000_000_000_012_345n };
 const BIG_SOLD = 10n * UNIT;
@@ -57,14 +57,14 @@ const strikerKey = secp256k1.getPublicKey(freshSecret(), true);
 let btcOffer: OfferContract, usdOffer: OfferContract;
 
 /** Each fill check fails at its own `OP_VERIFY` in the compiled script (offer.json): pinned, so a
- * refusal at another check can't pass for this one. sellBtc and sellUsd differ only near the end. */
+ * refusal at another check can't pass for this one. sellBtc and buyBtc differ only near the end. */
 const verifyAt = (position: number) => new RegExp(`OP_VERIFY position=${position}: OP_VERIFY failed`);
-const CHECK = { expiry: 167, floor: 192, minFill: 209, price: { [SELL_BTC]: 241, [SELL_USD]: 239 } };
+const CHECK = { expiry: 167, floor: 192, minFill: 209, price: { [SELL_BTC]: 241, [BUY_BTC]: 239 } };
 
 const operatorKey = () => unhex(env.info.signerPubkey).slice(-32);
 const offerAt = (epoch: bigint) =>
   offerContract(
-    { maker, epoch, asset: usd.assetId, striker: strikerKey, renewWindow: 86_400n },
+    { maker, epoch, asset: usd.assetId, striker: strikerKey, renewWindow: 86_400n, maxFee: 0n },
     { key: operatorKey(), exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
   );
 const addressOf = (o: OfferContract) => o.address('tark', operatorKey());
@@ -95,7 +95,7 @@ before(async () => {
 });
 after(disposeWallets);
 
-/** The offer's largest coin by what it sells: sats for sellBtc, units for sellUsd. */
+/** The offer's largest coin by what it sells: sats for sellBtc, units for buyBtc. */
 async function offerCoin(o: OfferContract, side: Side) {
   const size = (c: VirtualCoin) => side === SELL_BTC ? BigInt(c.value) : assetOf(c, usd.assetId);
   return waitFor(
@@ -103,7 +103,7 @@ async function offerCoin(o: OfferContract, side: Side) {
     'offer coin',
   );
 }
-/** The taker's coin that pays: the one with the most units (sellBtc), or a sats-only one (sellUsd). */
+/** The taker's coin that pays: the one with the most units (sellBtc), or a sats-only one (buyBtc). */
 async function takerCoin(side: Side, min: bigint) {
   const coins = await walletInputs(env, taker);
   const units = (i: TxInput) => assetOf(i.coin as VirtualCoin, usd.assetId);
@@ -111,7 +111,7 @@ async function takerCoin(side: Side, min: bigint) {
     ? coins.sort((a, b) => Number(units(b) - units(a)))[0]
     : coins.filter(i => !i.coin.assets?.length && BigInt(i.coin.value) >= min)
       .sort((a, b) => a.coin.value - b.coin.value)[0];
-  assert.ok(coin && (side === SELL_USD || units(coin) >= min), `taker has no coin paying ${min}`);
+  assert.ok(coin && (side === BUY_BTC || units(coin) >= min), `taker has no coin paying ${min}`);
   return coin;
 }
 
@@ -137,7 +137,7 @@ function fillInput(o: OfferContract, coin: VirtualCoin, side: Side, quote: Quote
 }
 
 interface Fill {
-  /** What the taker takes from the maker (sats for sellBtc, units for sellUsd) and pays for it. */
+  /** What the taker takes from the maker (sats for sellBtc, units for buyBtc) and pays for it. */
   sold: bigint;
   paid: bigint;
   quote: Quote;
@@ -260,7 +260,7 @@ test('sellBtc: an expired quote is refused', async () => {
     verifyAt(CHECK.expiry),
   );
 });
-test('sellBtc: a maker quote signed for the other side (sellUsd) is refused', async () => {
+test('sellBtc: a maker quote signed for the other side (buyBtc) is refused', async () => {
   const sold = 10_000n;
   await refusedByCovenant(
     async () =>
@@ -270,7 +270,7 @@ test('sellBtc: a maker quote signed for the other side (sellUsd) is refused', as
           sold,
           paid: owed(sold, BTC_PRICE),
           quote: quoteFor(SELL_BTC, BTC_PRICE),
-          signedFor: SELL_USD,
+          signedFor: BUY_BTC,
         })).built,
       ),
     0,
@@ -349,7 +349,7 @@ test('sellBtc: two coins of one offer cannot both count one change output (index
 
 // ---------------------------------------------------------------- arithmetic beyond 64 bits
 
-test('sellUsd: products beyond 2^64 are compared exactly (one sat short refused, exact settles)', {
+test('buyBtc: products beyond 2^64 are compared exactly (one sat short refused, exact settles)', {
   timeout: 120_000,
 }, async () => {
   const paid = owed(BIG_SOLD, BIG_PRICE);
@@ -361,11 +361,11 @@ test('sellUsd: products beyond 2^64 are compared exactly (one sat short refused,
   const wrap = (x: bigint) => BigInt.asIntN(64, x);
   assert.ok(wrap((paid - 1n) * BIG_PRICE.den) >= wrap(product), 'wrapped products would accept the short fill');
 
-  const quote = quoteFor(SELL_USD, BIG_PRICE);
+  const quote = quoteFor(BUY_BTC, BIG_PRICE);
   await refusedByCovenant(
     async () => submit(env, (await fill(usdOffer, { sold: BIG_SOLD, paid: paid - 1n, quote })).built),
     0,
-    verifyAt(CHECK.price[SELL_USD]),
+    verifyAt(CHECK.price[BUY_BTC]),
   );
   const { coin, built } = await fill(usdOffer, { sold: BIG_SOLD, paid, quote });
   const change = await changeOf(usdOffer, await submit(env, built));
@@ -379,7 +379,7 @@ test('owner: the maker withdraws the offer with arkd co-signing; not without its
   timeout: 120_000,
 }, async () => {
   const wallet = await harnessWallet(env, freshSecret());
-  const coin = await offerCoin(usdOffer, SELL_USD);
+  const coin = await offerCoin(usdOffer, BUY_BTC);
   const units = assetOf(coin, usd.assetId);
   assert.ok(units > 0n);
   const withdraw = (signer?: SingleKey) =>

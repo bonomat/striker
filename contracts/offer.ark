@@ -4,8 +4,8 @@
 //
 // Spend paths, in tree order:
 //   sellBtc  the maker sells sats for the asset    (operator-enforced, arkd co-signs)
-//   sellUsd  the maker sells the asset for sats    (operator-enforced, arkd co-signs)
-//   renew    Striker moves the offer, unchanged, into a new batch before it expires
+//   buyBtc   the maker sells the asset for sats    (operator-enforced, arkd co-signs)
+//   renew    Striker moves the offer into a new batch before it expires (less arkd's fee ≤ maxFee)
 //   owner    maker + operator: withdraw, re-price (epoch bump)
 //   exit     maker alone after the operator's unilateral exit delay
 //
@@ -24,17 +24,19 @@
 // Renewal: the offer has no single owner online to sign a batch intent, so Striker (the
 // `striker` key, in the leaf so nobody else can register a renewal and lock the offer against
 // fills) renews it within `renewWindow` seconds of its expiry. The renewed output keeps the
-// script, value and assets exactly, and Striker's tree-signer key (`cosigner`, as the intent
-// message spells it: hex of the 33-byte key) must be the batch's only cosigner.
+// script and assets exactly and at least the input's value less `maxFee` sats (the maker's cap on
+// arkd's intent fee, as in Ark Labs' DelegatedVtxo), and Striker's tree-signer key (`cosigner`, as
+// the intent message spells it: hex of the 33-byte key) must be the batch's only cosigner.
 
 contract Offer(
   pubkey maker,
   AssetId asset,
   bytes32 tagSellBtc,
-  bytes32 tagSellUsd,
+  bytes32 tagBuyBtc,
   pubkey striker,
   bytes cosigner,
-  int renewWindow
+  int renewWindow,
+  int maxFee
 ) {
   @allow(unsigned-spend-path, "anyone may fill; the maker's quote signature and price checks authorize it")
   @allow(output-script-unchecked, "the change output's script is pinned by this.tunnel in fill()")
@@ -49,19 +51,28 @@ contract Offer(
 
   @allow(unsigned-spend-path, "anyone may fill; the maker's quote signature and price checks authorize it")
   @allow(output-script-unchecked, "the change output's script is pinned by this.tunnel in fill()")
-  function sellUsd(signature quoteSig, bytes quote) {
-    fill(quoteSig, quote, tagSellUsd,
+  function buyBtc(signature quoteSig, bytes quote) {
+    fill(quoteSig, quote, tagBuyBtc,
       tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,
       tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount,
       tx.input.current.value, tx.outputs[this.activeInputIndex].value);
   }
-  function sellUsd(signature operatorSig, signature scriptSig) tapscript {
-    require(checkMultisig([operator, tweak(operator, sellUsd)], [operatorSig, scriptSig]));
+  function buyBtc(signature operatorSig, signature scriptSig) tapscript {
+    require(checkMultisig([operator, tweak(operator, buyBtc)], [operatorSig, scriptSig]));
   }
 
   @allow(unsigned-spend-path, "its leaf requires Striker's signature; the script pins the renewed output")
   function renew() {
-    requireRenewal(renewWindow, {script: true, value: true, assets: true});
+    // `requireRenewal(renewWindow, {script: true, value: true, assets: true})`, inlined so the
+    // value may shrink by up to `maxFee` (arkd's fee is Σin − Σout of the intent): the same window
+    // and intent checks, then the value cap on the paired output (proof output i-1, since proof
+    // input 0 is the BIP322 message input), then OP_TUNNEL on script and assets only.
+    require(checkTime(this.expiry - renewWindow), "renewal window");
+    require(tx.proof.field("type") == "register", "batch registration only");
+    require(tx.proof.field("onchain_output_indexes") == "[]", "no onchain output");
+    int renewed = this.activeInputIndex - 1;
+    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value, "fee within maxFee");
+    require(this.tunnel(renewed, {script: true, value: false, assets: true}), "renewed output");
     require(tx.proof.field("cosigners_public_keys.0") == cosigner, "Striker cosigns the batch tree");
     require(!tx.proof.has("cosigners_public_keys.1"), "no other cosigner");
   }

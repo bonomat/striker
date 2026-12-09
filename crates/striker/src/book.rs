@@ -1,4 +1,4 @@
-//! Resting offers and matching. Takers sell sats for a maker's asset (the makers' `sellUsd`
+//! Resting offers and matching. Takers sell sats for a maker's asset (the makers' `buyBtc`
 //! quotes), exact-in: the taker gives `sats`, Striker keeps a flat `fee`, the maker receives the
 //! rest and pays out at its quoted rate, rounded in its favour.
 
@@ -17,7 +17,7 @@ use striker_contracts::offer::Quote;
 use striker_contracts::offer::Side;
 
 /// The fill leaf every taker order spends (the maker sells the asset for sats).
-pub const SIDE: Side = Side::SellUsd;
+pub const SIDE: Side = Side::BuyBtc;
 
 /// A maker's offer resting with Striker: its covenant, signed quote and current coin.
 #[derive(Debug, Clone)]
@@ -86,6 +86,7 @@ impl RestingOffer {
             renew: wire::BookRenew {
                 striker: self.offer.renew_terms.striker.to_string(),
                 window: self.offer.renew_terms.renew_window.to_string(),
+                max_fee: self.offer.renew_terms.max_fee.to_string(),
             },
             coin: wire::BookCoin {
                 txid: self.coin.txid.to_string(),

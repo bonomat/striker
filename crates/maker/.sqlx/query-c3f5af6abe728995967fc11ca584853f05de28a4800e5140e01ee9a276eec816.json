@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT asset, epoch, striker, renew_window, address, sats, units, state, coin\n               FROM offers WHERE asset = ?",
+  "query": "SELECT asset, epoch, striker, renew_window, max_fee, address, sats, units, state, coin\n               FROM offers WHERE asset = ?",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "address",
+        "name": "max_fee",
         "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "max_fee"
+          }
+        }
+      },
+      {
+        "name": "address",
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "sats",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "units",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "state",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -93,7 +104,7 @@
       },
       {
         "name": "coin",
-        "ordinal": 8,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,8 +126,9 @@
       false,
       false,
       false,
+      false,
       true
     ]
   },
-  "hash": "43a3113cfdff4cafea81dfa1ad3b998a2622d265d03a280194d24c5dd9706ae8"
+  "hash": "c3f5af6abe728995967fc11ca584853f05de28a4800e5140e01ee9a276eec816"
 }

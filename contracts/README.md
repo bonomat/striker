@@ -3,14 +3,14 @@
 The covenants Striker settles with, written once in Arkade Language and shared by every
 implementation. Rust and TypeScript load the same compiled artifact; golden vectors pin the bytes.
 
-| File                                       | What                                                                                                                                                                               |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [offer.ark](./offer.ark)                   | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit                                                        |
-| `offer.json`                               | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand                                                                                                          |
-| [loader.ts](./loader.ts)                   | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn`                                                           |
-| [offer.ts](./offer.ts)                     | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness                                        |
-| [crates/contracts](../crates/contracts)    | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json`                                                                     |
-| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address; a sellUsd and a sellBtc quote with digest and fill witness; the same instance with asset group index 0x8000 |
+| File                                       | What                                                                                                                                                                                                            |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [offer.ark](./offer.ark)                   | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit                                                                                     |
+| `offer.json`                               | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand                                                                                                                                       |
+| [loader.ts](./loader.ts)                   | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn`                                                                                        |
+| [offer.ts](./offer.ts)                     | The offer's constructor values (maker, epoch, asset; Striker's renew key and window, the maker's renewal fee cap `maxFee`), quote encoding, quote tag and signature, fill witness                               |
+| [crates/contracts](../crates/contracts)    | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json`                                                                                                  |
+| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address; a buyBtc and a sellBtc quote with digest and fill witness; the same instance with asset group index 0x8000, and with a non-zero `maxFee` |
 
 ```sh
 cargo install arkade-compiler --version 0.2.0 --locked   # once: the pinned compiler
@@ -33,13 +33,14 @@ vectors in the same commit, and review the vector diff like code.
   Intents client trades against it over Nostr (`npm run harness`, `spike/70`), and arkd itself
   rejects a fill that underpays the maker by one sat (`input 1: … OP_VERIFY failed`, `spike/60`).
 - Renewal (`harness/tests/30-renew`): Striker renews an offer through a real batch with arkd as
-  the only co-signer (no emulator); script, value and assets carry over and the expiry moves out.
-  arkd refuses, at registration, a renewal that changes value, script or assets, adds an onchain
-  output, names another or an extra cosigner, comes before the window, or lacks Striker's
-  signature, and refuses an offchain spend through the renew leaf.
+  the only co-signer (no emulator); script and assets carry over and the expiry moves out, at the
+  same value or `maxFee` sats less (arkd takes the difference as fee, more than its regtest fee
+  program asks for). arkd refuses, at registration, a renewal that pays `maxFee` + 1, changes
+  script or assets, adds an onchain output, names another or an extra cosigner, comes before the
+  window, or lacks Striker's signature, and refuses an offchain spend through the renew leaf.
 - The other paths on arkd (`harness/tests/70-covenant-paths`): sellBtc fills a pure-sats offer
   (the asset lookup on the maker input reads 0) and refuses each attack at its own check; a
-  sellUsd price check with products above 2^64 refuses a fill one sat short (exact big-integer
+  buyBtc price check with products above 2^64 refuses a fill one sat short (exact big-integer
   products, no wrap-around); the owner leaf withdraws with arkd's co-signature. The exit leaf:
   an L1 unroll, refused before arkd's exit delay and spent by the maker alone after it
   (`npm run harness:exit`, ~30 minutes of wall-clock time).
@@ -48,10 +49,17 @@ vectors in the same commit, and review the vector diff like code.
 
 Offers rest unattended, so Striker renews them: `renew` is a batch-registration-only path whose
 leaf needs Striker's key (`striker`), so nobody else can register a renewal and lock the offer out
-of fills for a round. The renewed output must keep script, value and assets exactly, which is free
-while arkd's intent fee program charges nothing for inputs near expiry (true on Mutinynet and
-regtest today); a fee-capped variant is in the spike if that changes. `cosigner` pins Striker's
-tree-signer key as the batch's only cosigner, so the renewed tree is signed by arkd and Striker
+of fills for a round. The renewed output must keep script and assets exactly and may be at most
+`maxFee` sats short of the input: arkd's fee is the intent's Σin − Σout, so that is what a renewal
+can pay arkd. arkd's intent fee program charges nothing for inputs near expiry today (Mutinynet,
+mainnet and regtest), but the operator can change it at runtime; with `maxFee` (the maker's
+choice per offer, 1000 sats by default, as in Ark Labs' `DelegatedVtxo`) offers stay renewable if
+it does. The renew function is `requireRenewal` inlined with the value flag off and this cap
+added: up to the cosigner checks, the same script as `DelegatedVtxo`'s `renew`. The cap is the
+maker's trust in Striker: only Striker can register a renewal (its key is in the leaf), and nothing
+stops it from adding an output of its own to the intent and keeping up to `maxFee` sats per
+renewal instead of paying them to arkd (the spike's variant pinned the proof's output count, which
+rules out renewing several offers in one intent). `cosigner` pins Striker's tree-signer key as the batch's only cosigner, so the renewed tree is signed by arkd and Striker
 alone. Quotes are bound to maker, epoch, asset and side, not to the Striker key or window: the
 epoch is the maker's explicit nonce, and bumping it is how a maker voids every earlier quote.
 

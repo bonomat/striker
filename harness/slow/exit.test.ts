@@ -68,6 +68,7 @@ test('exit: the maker unrolls an offer coin to L1 and spends it alone after the 
       asset: hex(randomBytes(32)) + '0000',
       striker: secp256k1.getPublicKey(freshSecret(), true),
       renewWindow: 86_400n,
+      maxFee: 0n,
     },
     { key: operatorKey, exitDelaySeconds: BigInt(env.info.unilateralExitDelay) },
   );
