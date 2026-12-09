@@ -141,16 +141,22 @@ every taker in it to sign:
 `checkpoints` holds the checkpoint of each of this taker's inputs, by input index; `fill` is
 informational. Before signing, the SDK checks, from `arkTx` alone:
 
-1. **Only its own coins:** every input it would sign is one of the order's `coins`, spent
-   through the order's `leaf`; it signs nothing else.
+1. **Only its own coins, signed as intended:** it rebuilds each coin's checkpoint itself, from
+   the coin, the order's `leaf` and the operator's checkpoint script read from arkd (never from
+   Striker), and signs only the `arkTx` inputs that spend one of those checkpoints. Each such
+   input must carry exactly the order's `leaf`, the checkpoint as its prevout, and
+   SIGHASH_DEFAULT or ALL: any other sighash would let the transaction change after signing.
 2. **Its net result:** over the outputs to `payout` and `change` (scripts, plus assets from the
    asset packet) minus its inputs, the sold amount is within the order (`exact` / `minFill`) and
    the received amount meets `limit`. Dust on its outputs is its own and counts as returned.
-3. **Well-formed:** each checkpoint spends its input and the operator's checkpoint script; the
-   asset packet is valid; the transaction is under arkd's weight limit.
+3. **Nothing else lost:** every other asset on its coins comes back to `payout` or `change`.
+
+The `checkpoints` Striker sends are informational: the SDK signs its own rebuilt ones. Validity
+beyond the taker's own interest (weight, the asset packet against other inputs) is arkd's to
+enforce; a transaction it rejects moves no funds.
 
 It does not need to understand makers' covenants: arkd runs them. If every check passes, it signs
-its inputs of `arkTx` and its checkpoints (SIGHASH_DEFAULT) and answers on the WebSocket:
+its inputs of `arkTx` and its rebuilt checkpoints (SIGHASH_DEFAULT) and answers on the WebSocket:
 
 ```json
 {
@@ -179,8 +185,9 @@ found no fill before `ttlMs`.
 - `signature` and `refuse` (§5).
 
 Server → client: `book` (a full snapshot on subscribe, then changed offers), and the round
-messages of §5 for the subscribed orders. A dropped connection does not cancel an order;
-reconnect and subscribe again before the signing deadline.
+messages of §5 for the subscribed orders. Subscribing to an order replays its pending `sign`, if
+any, so a round that starts before the client subscribes is not missed. A dropped connection
+does not cancel an order; reconnect and subscribe again before the signing deadline.
 
 ## 7. Harness
 
@@ -189,9 +196,11 @@ for this API, each checked on arkd's indexer:
 
 - Taker B alone; Taker A and Taker B in one round against one maker, settled in **one
   transaction**; two makers, best price wins; a partial fill down to `minFill`.
-- A malicious Striker (the SUT under a test flag, or a harness stub server): a transaction that
-  underpays the taker, spends another of its coins, charges a higher fee, or misses its limit by
-  one unit. Each refused by the SDK before signing, so no taker funds move.
+- A malicious Striker: a transaction that underpays the taker, sells more than ordered, sends
+  its payout elsewhere, keeps another asset of its coin, signs under a weaker sighash, spends a
+  coin through another leaf, or misses its limit by one unit. Each refused by the SDK before
+  signing (offline, `sdk/ts/test/check.test.ts`); end to end once the Rust Striker has a test
+  flag for it.
 - Liveness: one taker never signs; the round is rebuilt and the other taker settles.
 
 ## Open

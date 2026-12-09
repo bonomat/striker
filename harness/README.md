@@ -55,8 +55,14 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An onchain output; another cosigner; an extra cosigner; before the window                                   | refused: each at its own check              |
 | A renewal proof Striker did not sign                                                                        | refused: no signature                       |
 | An offchain spend through the renew leaf                                                                    | refused: no intent message                  |
+| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                 |                                             |
+| Taker B alone: order, the SDK checks and signs, arkd settles                                                | todo: the spike serves no API               |
+| Taker A and Taker B at once against one maker, in one transaction                                           | todo: the spike serves no API               |
+| Two makers: Taker B fills at the better price                                                               | todo: the spike serves no API               |
+| A taker that never signs is dropped; the round settles without it                                           | todo: the spike serves no API               |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
-Next: Taker B once the Striker API is specified, and the same attacks from a malicious Striker
-(fills built by the SUT).
+Next: the Rust Striker, which serves the API and turns the todo tests green. The SDK's refusals of
+a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`); end to end once the Rust
+Striker has a test flag for them.
