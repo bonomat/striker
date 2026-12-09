@@ -7,7 +7,7 @@
     "check": "tsc --noEmit -p tsconfig.json",
     "regtest": "node scripts/regtest.mjs",
     "spike": "node --import tsx --test --test-concurrency=1 spike/*.test.ts",
-    "harness": "cargo build -p striker && node --import tsx --test --test-concurrency=1 harness/tests/*.test.ts",
+    "harness": "cargo build -p striker --features misbehave && node --import tsx --test --test-concurrency=1 harness/tests/*.test.ts",
     "contracts": "arkadec contracts/offer.ark -o contracts/offer.json && node --import tsx contracts/gen-vectors.ts",
     "test": "node --import tsx --test contracts/*.test.ts sdk/ts/test/*.test.ts",
     "fmt": "dprint fmt",

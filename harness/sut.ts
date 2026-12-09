@@ -42,7 +42,21 @@ export interface LaunchConfig {
   relays: string[];
   striker: { secretHex: string; feeSats: string; feeAddress: string };
   makers: MakerConfig[];
+  /**
+   * Test-only: a malicious Striker. It builds its first round with an order so that the first
+   * order is shortchanged, then behaves. The transaction is one arkd would settle if the taker
+   * signed it; the taker must refuse. Only the Rust SUT built with the `misbehave` feature
+   * (`npm run harness` does) accepts it; a real Striker has no such option.
+   *   underpay-asset  10 % fewer asset units than matched (the maker keeps them)
+   *   underpay-sats   the taker's change 1 000 sats short (to Striker's fee output)
+   *   redirect        the bought units to Striker's fee address; Striker pays the dust, so the
+   *                   taker sells exactly its amount and keeps its change
+   *   drop            no output for the taker: the bought units to Striker's fee address, the
+   *                   change sats to its fee output
+   */
+  malicious?: Malicious;
 }
+export type Malicious = 'underpay-asset' | 'underpay-sats' | 'redirect' | 'drop';
 
 export interface MakerSpec {
   rate: { num: bigint; den: bigint };
@@ -56,7 +70,7 @@ export async function launch(
   env: Env,
   asset: Awaited<ReturnType<typeof issueAsset>>,
   makers: MakerSpec[],
-  opts: { feeSats?: bigint; feeAddress: string; label?: string },
+  opts: { feeSats?: bigint; feeAddress: string; label?: string; malicious?: Malicious },
 ) {
   const config: LaunchConfig = {
     arkUrl: env.arkUrl,
@@ -70,6 +84,7 @@ export async function launch(
       offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) },
       minFill: String(m.minFill ?? 1n),
     })),
+    ...(opts.malicious ? { malicious: opts.malicious } : {}),
   };
   const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : DEFAULT_SUT;
   const p = jsonProcess(command[0]!, [...command.slice(1), JSON.stringify(config)], {

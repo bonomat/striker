@@ -63,6 +63,18 @@ pub struct Config {
     pub window: Duration,
     pub sign_timeout: Duration,
     pub min_order: u64,
+    /// Test-only: deliberately bad rounds (the harness SUT's `malicious` flag).
+    #[cfg(feature = "misbehave")]
+    pub misbehave: Option<Box<dyn Misbehave>>,
+}
+
+/// Test-only misbehaviour (feature `misbehave`, off by default): a malicious Striker rewriting a
+/// round's fills before its transaction is built, and the built round after, so the harness can
+/// prove that takers refuse to sign what it builds. Not compiled into a real Striker.
+#[cfg(feature = "misbehave")]
+pub trait Misbehave: Send + Sync {
+    fn fills(&self, fills: Vec<(ValidOrder, Allocation)>) -> Vec<(ValidOrder, Allocation)>;
+    fn round(&self, round: Round) -> Result<Round>;
 }
 
 /// Striker's state shared by the API and the round engine.
@@ -330,6 +342,11 @@ impl Striker {
         if fills.is_empty() && deposits.is_empty() {
             return Ok(None);
         }
+        #[cfg(feature = "misbehave")]
+        let fills = match &self.config.misbehave {
+            Some(m) => m.fills(fills),
+            None => fills,
+        };
         let round = build_round(
             round_id,
             &self.info,
@@ -339,6 +356,11 @@ impl Striker {
             &self.config.fee_address,
             &self.keypair,
         );
+        #[cfg(feature = "misbehave")]
+        let round = match &self.config.misbehave {
+            Some(m) => round.and_then(|r| m.round(r)),
+            None => round,
+        };
         let round = match round {
             Ok(r) => r,
             Err(e) => {

@@ -2,27 +2,38 @@
 //! harness/sut.ts. Makers run in-process; Striker serves the API (docs/api.md) on localhost.
 //!
 //!   striker-sut '<LaunchConfig JSON>'
+//!
+//! Built only with the test-only feature `misbehave`, for the `malicious` flag: see [`Malicious`].
 
 use ark_core::asset::AssetId;
 use ark_core::ArkAddress;
 use bitcoin::key::Keypair;
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::secp256k1::SecretKey;
+use bitcoin::ScriptBuf;
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::Value;
 use std::io::Write;
 use std::str::FromStr;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
+use striker::book::Allocation;
 use striker::book::RestingOffer;
 use striker::error::Context;
 use striker::indexer::Indexer;
 use striker::maker::Maker;
 use striker::maker::OfferSpec;
 use striker::maker::RENEW_WINDOW;
+use striker::order::ValidOrder;
+use striker::round::lock;
 use striker::round::Config;
+use striker::round::Misbehave;
+use striker::round::Round;
+use striker::round::RoundOrder;
 use striker::round::State;
 use striker::round::Striker;
 use striker::wire::parse_amount;
@@ -37,6 +48,99 @@ struct LaunchConfig {
     relays: Vec<String>,
     striker: StrikerConfig,
     makers: Vec<MakerConfig>,
+    /// Test-only: Striker builds its first round with an order maliciously, then behaves.
+    #[serde(default)]
+    malicious: Option<Malicious>,
+}
+
+/// How a malicious Striker shortchanges the first order of its first round with an order. Every
+/// mode builds a transaction arkd would settle if the taker signed it; the taker must refuse.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum Malicious {
+    /// The taker receives 10 % fewer asset units than matched (the maker keeps them).
+    UnderpayAsset,
+    /// The taker's change is 1 000 sats short (they go to Striker's fee output).
+    UnderpaySats,
+    /// The bought units go to Striker's fee address; the taker keeps its change. Striker pays
+    /// the payout's dust from its fee, so the taker sells exactly the order's amount.
+    Redirect,
+    /// No output for the taker: the bought units go to Striker's fee address, the change sats
+    /// to its fee output.
+    Drop,
+}
+
+/// [`Malicious`] as a [`Misbehave`] hook, armed for one round.
+struct Misbehaviour {
+    mode: Malicious,
+    armed: AtomicBool,
+    fee_address: ArkAddress,
+    dust: u64,
+    /// `Drop`: the taker's output script, removed once the round is built.
+    dropped: Mutex<Option<ScriptBuf>>,
+}
+
+impl Misbehave for Misbehaviour {
+    fn fills(&self, mut fills: Vec<(ValidOrder, Allocation)>) -> Vec<(ValidOrder, Allocation)> {
+        let Some((order, alloc)) = fills.first_mut() else {
+            return fills;
+        };
+        if !self.armed.swap(false, Ordering::SeqCst) {
+            return fills;
+        }
+        match self.mode {
+            Malicious::UnderpayAsset => alloc.units -= alloc.units / 10,
+            Malicious::UnderpaySats => order.want.sats += 1_000,
+            Malicious::Redirect => {
+                // Payout (dust + units) to Striker, change (all the taker's coins return) as
+                // before: the extra dust output comes out of Striker's fee.
+                order.payout = self.fee_address;
+                order.want.sats = order.want.sats.saturating_sub(self.dust);
+            }
+            Malicious::Drop => {
+                // The bought units to Striker (the maker still sells them: its covenant wants a
+                // fill), the taker's change output removed once built.
+                *lock(&self.dropped) = Some(order.change.to_p2tr_script_pubkey());
+                order.payout = self.fee_address;
+            }
+        }
+        fills
+    }
+
+    fn round(&self, mut round: Round) -> Result<Round> {
+        let Some(script) = lock(&self.dropped).take() else {
+            return Ok(round);
+        };
+        let tx = &mut round.ark_tx;
+        let fee_script = self.fee_address.to_p2tr_script_pubkey();
+        let at = tx
+            .unsigned_tx
+            .output
+            .iter()
+            .position(|o| o.script_pubkey == script)
+            .context("drop: no taker output")?;
+        // Only outputs after the taker's change shift, and none of them may carry assets (the
+        // packet points at outputs by index): one order whose coins hold sats only, and no
+        // deposits (Striker signed those over the original outputs).
+        let sats_only = |o: &RoundOrder| o.order.coins.iter().all(|c| c.assets.is_empty());
+        if round.orders.len() != 1
+            || !round.orders.iter().all(sats_only)
+            || !round.deposits.is_empty()
+        {
+            return Err(striker::Error::msg("drop: only a round of one order"));
+        }
+        let out = tx.unsigned_tx.output.remove(at);
+        tx.outputs.remove(at);
+        // The fee is the last output to Striker (the redirected payout is an earlier one).
+        let fee = tx
+            .unsigned_tx
+            .output
+            .iter_mut()
+            .rfind(|o| o.script_pubkey == fee_script)
+            .context("drop: no fee output")?;
+        fee.value += out.value;
+        Ok(round)
+    }
 }
 
 #[derive(Deserialize)]
@@ -147,6 +251,7 @@ async fn run() -> Result<()> {
         offers.push(maker.rest(&client, &info, offer, &spec, &coins).await?);
     }
 
+    let fee_address = ArkAddress::decode(&cfg.striker.fee_address).context("feeAddress")?;
     let (replies_tx, replies_rx) = mpsc::unbounded_channel();
     let log_lock = Mutex::new(());
     let striker = Arc::new(Striker {
@@ -157,10 +262,19 @@ async fn run() -> Result<()> {
         config: Config {
             ark_url: cfg.ark_url.clone(),
             fee_sats: amount(&cfg.striker.fee_sats, "feeSats")?,
-            fee_address: ArkAddress::decode(&cfg.striker.fee_address).context("feeAddress")?,
+            fee_address,
             window: Duration::from_secs(2),
             sign_timeout: Duration::from_secs(5),
             min_order: 10_000,
+            misbehave: cfg.malicious.map(|mode| -> Box<dyn Misbehave> {
+                Box::new(Misbehaviour {
+                    mode,
+                    armed: AtomicBool::new(true),
+                    fee_address,
+                    dust: info.dust.to_sat(),
+                    dropped: Mutex::new(None),
+                })
+            }),
         },
         state: Mutex::new(State {
             offers: offers.clone(),
