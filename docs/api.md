@@ -7,7 +7,8 @@ Intents client) uses their Nostr RFQ protocol instead (`crates/striker/src/rfq.r
 described here; both kinds of taker settle in the same transaction.
 
 Status: draft. The Rust Striker (`crates/striker`) serves it for exact-in orders selling sats;
-breaking changes are fine until it ships.
+breaking changes are fine until it ships. Makers (`crates/maker`) rest their offers through it
+(§3.1).
 
 ## Principles
 
@@ -84,6 +85,52 @@ Everything needed to check an offer independently: the offer's address is
 `contracts/offer.ark` instantiated with `maker`, `epoch`, `asset` and `renew` under the operator
 key, and `coin` is visible on arkd's indexer at that address. The same data streams over the
 WebSocket (§6, topic `book`) so clients can keep the top of the book locally.
+
+### 3.1 Resting an offer (makers)
+
+`POST /v1/offers`
+
+A maker that has moved its liquidity into its offer covenant (`contracts/offer.ark` for its key,
+`epoch`, `asset`, Striker's `cosigner` key and the renew window) rests it with Striker, or
+replaces its quote:
+
+```json
+{
+  "maker": "<x-only key>",
+  "epoch": "0",
+  "asset": "<asset id>",
+  "renew": { "striker": "02…", "window": "43200" },
+  "quote": {
+    "side": "sellUsd",
+    "rate": { "num": "1", "den": "100000" },
+    "floor": "0",
+    "minFill": "1",
+    "expiry": "1800000000",
+    "message": "<40-byte quote, hex>",
+    "signature": "<BIP340, hex>"
+  }
+}
+```
+
+- **Authenticated by the quote:** the signature must verify under `maker` for these terms
+  (DESIGN.md §3, tag `striker/quote/v2`), and `message` must encode the quote's fields. Nobody
+  else can rest or re-quote a maker's offer.
+- `renew.striker` must be this Striker's `cosigner` (§2) and `renew.window` `43200`: Striker
+  only books offers it can renew.
+- Only `sellUsd` quotes are served (the side taker orders fill). The quote must outlive the
+  matching margin (60 s) or it is refused with `quote_expired`.
+- **Striker finds the coin itself:** the largest unspent coin at the offer's address on the
+  indexer (`404 unknown_coin` if there is none). From then on Striker tracks the coin through its
+  own fills; a later submission for the same offer only replaces the quote, and only with one
+  that **expires later** than the current one (`409 stale_quote` otherwise), so an old quote
+  cannot be replayed over a newer one. A maker re-prices by signing a new quote with a later
+  expiry. The old quote stays fillable by anyone who holds it until it expires (the covenant
+  checks only the signature), so makers keep quotes short-lived; an epoch bump voids them all.
+- Response `201` (new offer) or `200` (quote replaced) with the offer as the book shows it (§3).
+  Errors: `invalid_offer`, `unsupported`, `quote_expired`, `unauthorized`, `unknown_coin`,
+  `stale_quote`.
+- Striker keeps offers in memory: after a restart its book is empty until makers submit again.
+  The maker (`crates/maker`) re-submits whenever its offer is missing from `GET /v1/book`.
 
 ## 4. Orders
 

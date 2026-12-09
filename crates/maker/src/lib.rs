@@ -3,31 +3,15 @@
 //! server crate.
 //!
 //! - [`wallet`]: the maker's wallet, its offer covenant, funding the offer and signing quotes.
+//! - [`service`]: the standalone maker (`striker-maker`): rests offers with Striker over its API
+//!   ([`api`]) and keeps their quotes fresh, as configured ([`config`]).
 
+pub mod api;
+pub mod config;
+pub mod service;
 pub mod wallet;
 
-use ark_core::asset::AssetId;
-use bitcoin::secp256k1::schnorr;
-use bitcoin::OutPoint;
-use bitcoin::Transaction;
-use striker_contracts::offer::Offer;
-use striker_contracts::offer::Quote;
 use striker_contracts::offer::Side;
 
 /// The side makers quote: they sell the asset for sats (Striker's taker orders spend this leaf).
 pub const SIDE: Side = Side::SellUsd;
-
-/// An offer resting in its covenant, with its signed quote.
-#[derive(Debug, Clone)]
-pub struct Resting {
-    pub offer: Offer,
-    pub asset: AssetId,
-    pub quote: Quote,
-    pub message: Vec<u8>,
-    pub signature: schnorr::Signature,
-    pub coin: OutPoint,
-    pub sats: u64,
-    pub units: u64,
-    /// The transaction that created `coin`.
-    pub prev_tx: Transaction,
-}

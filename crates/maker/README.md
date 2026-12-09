@@ -1,0 +1,83 @@
+# striker-maker
+
+A standalone Striker maker. It holds a plain Ark wallet, moves liquidity into one offer covenant
+per asset (`contracts/offer.ark`), signs quotes on it and rests them with Striker over its API
+(`POST /v1/offers`, [docs/api.md §3.1](../../docs/api.md)). It depends on `striker-common`, never on
+the server crate.
+
+```sh
+cargo build -p striker-maker
+./target/debug/striker-maker maker.json
+```
+
+## Config
+
+One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
+
+```json
+{
+  "arkUrl": "http://localhost:7070",
+  "strikerUrl": "http://127.0.0.1:8080",
+  "secretHex": "<32-byte secret key, hex>",
+  "quoteTtlSecs": 600,
+  "pollSecs": 5,
+  "offers": [
+    {
+      "assetId": "<asset id, hex>",
+      "rate": { "num": "1", "den": "100000" },
+      "minFill": "1",
+      "sats": "100000",
+      "units": "100000000000"
+    }
+  ]
+}
+```
+
+| Field          | Meaning                                                                                             |
+| -------------- | --------------------------------------------------------------------------------------------------- |
+| `arkUrl`       | arkd's gRPC URL; must be the operator Striker works with.                                           |
+| `strikerUrl`   | Striker's API base URL. Plain `http://`: TLS terminates in a proxy (nginx) in front of either side. |
+| `secretHex`    | The maker key. Its wallet address is printed at start (`wallet` event); fund it there.              |
+| `quoteTtlSecs` | Lifetime of each signed quote (default 600, at least 180). Re-signed at half its life.              |
+| `pollSecs`     | How often quotes, Striker's book and this file are checked (default 5).                             |
+| `offers[]`     | One per asset (`assetId`).                                                                          |
+| `.rate`        | The price: at least `num/den` sats per asset base unit sold.                                        |
+| `.minFill`     | Smallest fill, in asset base units.                                                                 |
+| `.sats/.units` | What moves from the wallet into the offer when it is first rested.                                  |
+
+Amounts are decimal strings, as in the API. Unknown fields are refused.
+
+## What it does
+
+1. Connects to arkd and Striker (`GET /v1/info`: network, operator, Striker's `cosigner` key, which
+   every offer pins for renewal).
+2. For each offer: if the covenant already holds a coin it resumes it; otherwise it waits until the
+   wallet holds `sats` and `units`, then moves them into the covenant. It signs a `sellUsd` quote and
+   submits it.
+3. Every `pollSecs`: re-reads the config file; re-signs a quote that is past half its lifetime or
+   whose `rate`/`minFill` changed (always with a later expiry, which Striker requires), and
+   re-submits an offer that Striker's book no longer shows (e.g. after Striker restarted).
+   Changing `sats`/`units` of an offer that is already resting has no effect.
+
+A re-priced quote does not revoke the old one: anyone holding it can fill against it until it
+expires, so keep `quoteTtlSecs` short.
+
+## Events
+
+One JSON object per stdout line, as the harness's other processes:
+
+| Event     | Fields                                                                                    |
+| --------- | ----------------------------------------------------------------------------------------- |
+| `wallet`  | `address`, `pubkey`                                                                       |
+| `resting` | `asset`, `pubkey`, `epoch`, `striker`, `renewWindow`, `offerAddress`, `expiry`, `resumed` |
+| `quote`   | `asset`, `rate`, `expiry`: a quote was re-signed and accepted by Striker                  |
+| `log`     | `line`                                                                                    |
+| `error`   | `name`, `message`: fatal                                                                  |
+
+SIGTERM or Ctrl-C stops it.
+
+## Not yet
+
+- **Coin renewal** (VTXO expiry) is Striker's, through the offer's renew leaf (DESIGN.md §8); the
+  Rust Striker does not renew offers yet.
+- Withdrawing, topping up or re-sizing an offer, and epoch bumps.

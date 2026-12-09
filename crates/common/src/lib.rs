@@ -11,5 +11,9 @@ pub mod error;
 pub mod indexer;
 pub mod wire;
 
+/// Seconds before an offer coin's expiry from which Striker may renew it: the `renewWindow` of
+/// every offer Striker accepts (`contracts/offer.ark`).
+pub const RENEW_WINDOW: i64 = 43_200;
+
 pub use error::Error;
 pub use error::Result;
