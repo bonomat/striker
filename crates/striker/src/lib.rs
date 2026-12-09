@@ -4,23 +4,25 @@
 //! - [`order`]: order authentication (canonical JSON, BIP340) and validation against arkd.
 //! - [`book`]: resting offers and matching (best rate first, fee included).
 //! - [`round`]: building, collecting signatures for, and settling one round.
-//! - [`api`]: the HTTP + WebSocket API (axum).
+//! - [`api`]: the HTTP + WebSocket API (axum); makers rest offers through it ([`offers`]).
 //! - [`rfq`]: the Arkade Intents solver (Taker A) over Nostr ([`nostr`]); funded deposits join the
 //!   same rounds.
-//! - [`maker`]: an in-process maker wallet that rests an offer (for the harness SUT).
+//!
+//! [`ark`], [`indexer`], [`wire`] and [`error`] live in `striker-common`, shared with the maker
+//! (`crates/maker`), and are re-exported here under their old paths.
 
 pub mod api;
-pub mod ark;
 pub mod book;
 pub mod canonical;
-pub mod error;
-pub mod indexer;
-pub mod maker;
 pub mod nostr;
+pub mod offers;
 pub mod order;
 pub mod rfq;
 pub mod round;
-pub mod wire;
 
-pub use error::Error;
-pub use error::Result;
+pub use striker_common::ark;
+pub use striker_common::error;
+pub use striker_common::indexer;
+pub use striker_common::wire;
+pub use striker_common::Error;
+pub use striker_common::Result;

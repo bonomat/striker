@@ -52,7 +52,7 @@ pub struct Order {
     pub signature: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub version: String,
@@ -64,33 +64,33 @@ pub struct Info {
     pub markets: Vec<InfoMarket>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InfoOperator {
     pub pubkey: String,
     pub url: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InfoStriker {
     pub pubkey: String,
     pub cosigner: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InfoFee {
     pub bps: u32,
     pub sats: String,
     pub address: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InfoRound {
     pub window_ms: u64,
     pub sign_timeout_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InfoMarket {
     pub base: String,
@@ -98,12 +98,12 @@ pub struct InfoMarket {
     pub min_order: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Book {
     pub offers: Vec<BookOffer>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookOffer {
     pub maker: String,
     pub epoch: String,
@@ -113,13 +113,13 @@ pub struct BookOffer {
     pub quotes: Vec<BookQuote>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookRenew {
     pub striker: String,
     pub window: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookCoin {
     pub txid: String,
     pub vout: u32,
@@ -127,7 +127,7 @@ pub struct BookCoin {
     pub units: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookQuote {
     pub side: String,
@@ -139,6 +139,17 @@ pub struct BookQuote {
     pub signature: String,
 }
 
+/// `POST /v1/offers`: a maker rests an offer with Striker, or replaces its quote. Striker finds
+/// the offer's coin itself, at the address these terms give.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfferSubmission {
+    pub maker: String,
+    pub epoch: String,
+    pub asset: String,
+    pub renew: BookRenew,
+    pub quote: BookQuote,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Fill {
     pub sold: String,
@@ -147,7 +158,7 @@ pub struct Fill {
     pub makers: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiError {
     pub code: String,
     pub message: String,

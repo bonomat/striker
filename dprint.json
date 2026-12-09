@@ -20,6 +20,7 @@
     "contracts/offer.json",
     "contracts/intents",
     "contracts/vectors",
+    "crates/maker/.sqlx",
     ".claude"
   ],
   "exec": {

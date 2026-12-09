@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT asset, epoch, striker, renew_window, address, sats, units, state, coin\n               FROM offers WHERE asset = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "asset",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "asset"
+          }
+        }
+      },
+      {
+        "name": "epoch",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "epoch"
+          }
+        }
+      },
+      {
+        "name": "striker",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "striker"
+          }
+        }
+      },
+      {
+        "name": "renew_window",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "renew_window"
+          }
+        }
+      },
+      {
+        "name": "address",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "address"
+          }
+        }
+      },
+      {
+        "name": "sats",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "sats"
+          }
+        }
+      },
+      {
+        "name": "units",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "units"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "coin",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "offers",
+            "name": "coin"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "43a3113cfdff4cafea81dfa1ad3b998a2622d265d03a280194d24c5dd9706ae8"
+}

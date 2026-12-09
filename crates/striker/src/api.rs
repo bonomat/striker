@@ -42,6 +42,7 @@ pub fn router(striker: Arc<Striker>) -> Router {
     Router::new()
         .route("/v1/info", get(info))
         .route("/v1/book", get(book))
+        .route("/v1/offers", post(submit_offer))
         .route("/v1/orders", post(place_order))
         .route("/v1/orders/{id}", delete(cancel_order))
         .route("/v1/ws", get(ws))
@@ -122,6 +123,19 @@ async fn book(
     let asset = AssetId::from_str(&q.quote)
         .map_err(|e| order::reject(400, "unknown_market", e.to_string()))?;
     Ok(Json(s.book(Some(&asset))))
+}
+
+async fn submit_offer(
+    State(s): State<Arc<Striker>>,
+    Json(sub): Json<wire::OfferSubmission>,
+) -> Result<(StatusCode, Json<wire::BookOffer>), Rejection> {
+    let (new, offer) = s.submit_offer(&sub).await?;
+    let status = if new {
+        StatusCode::CREATED
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, Json(offer)))
 }
 
 async fn place_order(

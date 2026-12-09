@@ -1,14 +1,6 @@
 //! A maker: a plain Ark wallet that moves its liquidity into an offer covenant and signs a quote
-//! for it. Runs in-process with Striker in the harness SUT.
+//! for it.
 
-use crate::ark;
-use crate::book::RestingOffer;
-use crate::book::SIDE;
-use crate::error::Context;
-use crate::indexer::Coin;
-use crate::indexer::Indexer;
-use crate::indexer::Query;
-use crate::Result;
 use ark_core::asset::AssetId;
 use ark_core::send::build_asset_send_transactions;
 use ark_core::send::sign_ark_transaction;
@@ -20,11 +12,19 @@ use ark_core::server::Info;
 use ark_core::ArkAddress;
 use ark_core::Vtxo;
 use bitcoin::key::Keypair;
+use bitcoin::secp256k1::schnorr;
 use bitcoin::secp256k1::PublicKey;
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::Amount;
 use bitcoin::OutPoint;
 use std::time::Duration;
+use striker_common::ark;
+use striker_common::error::Context;
+use striker_common::indexer::Coin;
+use striker_common::indexer::Indexer;
+use striker_common::indexer::Query;
+use striker_common::Result;
+pub use striker_common::RENEW_WINDOW;
 use striker_contracts::offer::sign_quote;
 use striker_contracts::offer::Offer;
 use striker_contracts::offer::Quote;
@@ -32,24 +32,17 @@ use striker_contracts::offer::QuoteTerms;
 use striker_contracts::offer::RenewTerms;
 use striker_contracts::Operator;
 
-/// Seconds before a coin's expiry from which Striker may renew an offer.
-pub const RENEW_WINDOW: i64 = 43_200;
+/// What a maker moves into an offer: sats and units of one asset.
+#[derive(Debug, Clone, Copy)]
+pub struct Liquidity {
+    pub asset: AssetId,
+    pub sats: u64,
+    pub units: u64,
+}
 
 pub struct Maker {
     pub keypair: Keypair,
     pub wallet: Vtxo,
-}
-
-/// The price and size a maker rests with.
-pub struct OfferSpec {
-    pub asset: AssetId,
-    pub rate_num: u64,
-    pub rate_den: u64,
-    pub min_fill: u64,
-    pub sats: u64,
-    pub units: u64,
-    /// Unix seconds.
-    pub expiry: u64,
 }
 
 impl Maker {
@@ -96,7 +89,7 @@ impl Maker {
                 return Ok(coins);
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(crate::Error(format!(
+                return Err(striker_common::Error(format!(
                     "maker funding: {have_sats}/{sats} sats, {have_units}/{units} units"
                 )));
             }
@@ -131,15 +124,17 @@ impl Maker {
         .context("offer contract")
     }
 
-    /// Moves `spec.sats` and `spec.units` from the wallet into `offer` and signs the quote.
-    pub async fn rest(
+    /// Moves `liquidity` from the wallet's `coins` into `offer` (at output 0). Returns the
+    /// offer's coin.
+    pub async fn fund(
         &self,
         client: &ark_grpc::Client,
         info: &Info,
-        offer: Offer,
-        spec: &OfferSpec,
+        offer: &Offer,
+        liquidity: Liquidity,
         coins: &[Coin],
-    ) -> Result<RestingOffer> {
+    ) -> Result<OutPoint> {
+        let Liquidity { asset, sats, units } = liquidity;
         let (forfeit, control) = self.wallet.forfeit_spend_info().context("forfeit leaf")?;
         let inputs: Vec<VtxoInput> = coins
             .iter()
@@ -158,10 +153,10 @@ impl Maker {
             .collect();
         let receivers = [SendReceiver {
             address: offer.instance.address(),
-            amount: Amount::from_sat(spec.sats),
+            amount: Amount::from_sat(sats),
             assets: vec![Asset {
-                asset_id: spec.asset,
-                amount: spec.units,
+                asset_id: asset,
+                amount: units,
             }],
         }];
         let mut built = build_asset_send_transactions(&receivers, &self.address(), &inputs, info)
@@ -174,31 +169,13 @@ impl Maker {
             sign_checkpoint_transaction(ark::signer(&self.keypair), cp)
                 .context("sign checkpoint")?;
         }
-        let prev_tx = built.ark_tx.unsigned_tx.clone();
         let txid = ark::submit_and_finalize(client, built.ark_tx, built.checkpoint_txs).await?;
+        Ok(OutPoint::new(txid, 0))
+    }
 
-        let quote = Quote {
-            side: SIDE,
-            rate_num: spec.rate_num,
-            rate_den: spec.rate_den,
-            floor: 0,
-            min_fill: spec.min_fill,
-            expiry: spec.expiry,
-        };
-        let aux: [u8; 32] = rand_aux();
-        let (message, signature) =
-            sign_quote(&offer.quote_terms, &quote, &self.keypair, &aux).context("sign quote")?;
-        Ok(RestingOffer {
-            offer,
-            asset: spec.asset,
-            quote,
-            message,
-            signature,
-            coin: OutPoint::new(txid, 0),
-            sats: spec.sats,
-            units: spec.units,
-            prev_tx,
-        })
+    /// Signs `quote` for `offer`: the 40-byte quote message and its BIP340 signature.
+    pub fn sign(&self, offer: &Offer, quote: &Quote) -> Result<(Vec<u8>, schnorr::Signature)> {
+        sign_quote(&offer.quote_terms, quote, &self.keypair, &rand_aux()).context("sign quote")
     }
 }
 
