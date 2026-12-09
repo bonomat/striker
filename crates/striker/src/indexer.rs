@@ -28,18 +28,31 @@ impl Indexer {
         Ok(Self { client })
     }
 
+    /// One request per outpoint or address. TODO: one request for all once ark-rest sends
+    /// repeated query parameters: it joins `scripts` / `outpoints` with commas, which arkd
+    /// refuses ("invalid script format" / "invalid outpoint format") for more than one.
     pub async fn vtxos(&self, q: Query<'_>) -> Result<Vec<Coin>> {
-        let request = match q {
-            Query::Outpoints(o) => GetVtxosRequest::new_for_outpoints(o),
-            Query::Addresses(a) => GetVtxosRequest::new_for_addresses(a.iter().copied())
-                .spendable_only()
-                .context("vtxo filter")?,
+        let requests = match q {
+            Query::Outpoints(o) => o
+                .iter()
+                .map(|o| Ok(GetVtxosRequest::new_for_outpoints(std::slice::from_ref(o))))
+                .collect::<Result<Vec<_>>>()?,
+            Query::Addresses(a) => a
+                .iter()
+                .map(|a| {
+                    GetVtxosRequest::new_for_addresses(std::iter::once(*a))
+                        .spendable_only()
+                        .context("vtxo filter")
+                })
+                .collect::<Result<Vec<_>>>()?,
         };
-        let response = self
-            .client
-            .list_vtxos(request)
-            .await
-            .context("indexer listVtxos")?;
-        Ok(response.vtxos)
+        let responses =
+            futures::future::join_all(requests.into_iter().map(|r| self.client.list_vtxos(r)))
+                .await;
+        let mut coins = vec![];
+        for r in responses {
+            coins.extend(r.context("indexer listVtxos")?.vtxos);
+        }
+        Ok(coins)
     }
 }
