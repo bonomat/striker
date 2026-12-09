@@ -6,6 +6,7 @@ import { arkade, asset, buildOffchainTx, EmulatorPacket, Extension, Transaction,
 import { RawWitness } from '@scure/btc-signer';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { offerContract } from '../contracts/offer.js';
 import { arkdCovenantLeaf, coinsAt, covenantLeaf, exitLeaf, fundedWallet, issueDemoUsd, leafAt, ownerLeaf, submitToArkd, walletCoins, type Chain, type TestWallet } from './harness.js';
 
 type Ops = Parameters<typeof arkade.ArkadeScript.encode>[0];
@@ -144,6 +145,8 @@ export interface Offer extends QuoteContext {
   /** Who co-signs the Fill leaves after running the script: the separate emulator, arkd itself, or
    * either ('both': a second pair of Fill leaves, so one coin settles with either kind of deposit). */
   cosigner: Cosigner | 'both';
+  /** Built from contracts/offer.ark (the arkd offer): its fill witness is [quote, signature]. */
+  compiled?: boolean;
 }
 export type Cosigner = 'emulator' | 'arkd';
 /** Leaf index of the arkd-cosigned Fill leaf for `side` in a 'both' tree (after owner and exit). */
@@ -155,9 +158,13 @@ export const LEAF = { sellBtc: 0, sellUsd: 1, owner: 2, exit: 3 } as const;
  * 4 fill sell-BTC and 5 fill sell-USD co-signed by arkd. */
 export function offerTree(chain: Chain, maker: Uint8Array, epoch: bigint, usd: string, exitSeconds = 1536n, cosigner: Cosigner | 'both' = 'emulator'): Offer {
   const ctx = { maker, epoch, usd };
+  if (cosigner === 'arkd') {
+    // arkd-cosigned offers come from the compiled contract (contracts/offer.ark); same leaf order.
+    const c = offerContract({ maker, epoch, asset: usd }, { key: chain.server, exitDelaySeconds: exitSeconds });
+    return { ...ctx, fill: c.fill, tree: c.tree, address: c.address('tark', chain.server), cosigner, compiled: true };
+  }
   const fill: [Uint8Array, Uint8Array] = [fillScript(ctx, SELL_BTC), fillScript(ctx, SELL_USD)];
-  const leaf = cosigner === 'arkd' ? arkdCovenantLeaf : covenantLeaf;
-  const tree = new VtxoScript([...fill.map(s => leaf(chain, s)), ownerLeaf(chain, maker), exitLeaf(maker, exitSeconds),
+  const tree = new VtxoScript([...fill.map(s => covenantLeaf(chain, s)), ownerLeaf(chain, maker), exitLeaf(maker, exitSeconds),
     ...(cosigner === 'both' ? fill.map(s => arkdCovenantLeaf(chain, s)) : [])]);
   return { ...ctx, fill, tree, address: tree.address('tark', chain.server).encode(), cosigner };
 }
@@ -235,7 +242,8 @@ export function makerLeg(p: FillPlan & { via?: Cosigner }): { input: TxInput; ch
   const usdOut = sellBtc ? usd + p.received : usd - p.sold;
   return {
     // A 'both' tree spends the arkd-cosigned Fill leaf when the fill goes to arkd.
-    input: covenantInput(p.coin, p.offer.tree, p.offer.fill[p.quote.side], [p.signature, p.message],
+    input: covenantInput(p.coin, p.offer.tree, p.offer.fill[p.quote.side],
+      p.offer.compiled ? [p.message, p.signature] : [p.signature, p.message],
       p.offer.cosigner === 'both' && p.via === 'arkd' ? arkdFillLeaf(p.quote.side) : p.quote.side),
     change: { script: p.offer.tree.pkScript, amount: satsOut, assets: usdOut > 0n ? [{ assetId: p.offer.usd, amount: usdOut }] : [] },
   };
