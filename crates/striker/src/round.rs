@@ -321,6 +321,7 @@ impl Striker {
                 prev_tx: coin.prev_tx.clone(),
                 allocation: s.allocation,
                 carrier: s.carrier,
+                from_amount: s.from_amount,
             });
         }
         for id in expired {
@@ -740,8 +741,19 @@ pub struct DepositFill {
     pub sats: u64,
     pub prev_tx: Option<Transaction>,
     pub allocation: Allocation,
-    /// Sats on the client's payout output.
+    /// Sats on the client's payout output, before any excess.
     pub carrier: u64,
+    /// The quoted deposit; `sats` above it is the client's and goes back on the payout.
+    pub from_amount: u64,
+}
+
+impl DepositFill {
+    /// Sats on the client's payout: the carrier plus whatever the deposit paid over the quote.
+    /// Striker's fee and the maker's sats come out of the quoted amount only.
+    pub fn payout_sats(&self) -> u64 {
+        self.carrier
+            .saturating_add(self.sats.saturating_sub(self.from_amount))
+    }
 }
 
 /// A deposit in the round: spent at input `vin`, the client paid at output `vin`.
@@ -901,7 +913,7 @@ pub fn build_round(
                 server,
                 TweakedPublicKey::dangerous_assume_tweaked(receiver),
             ),
-            amount: Amount::from_sat(d.carrier),
+            amount: Amount::from_sat(d.payout_sats()),
             assets: vec![Asset {
                 asset_id: asset,
                 amount: d.allocation.units,

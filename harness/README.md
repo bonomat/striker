@@ -70,6 +70,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An RFQ beyond the liquidity is refused; a live quote reserves its units; control: a bare deposit settles       | passes                                      |
 | A deposit funded after `valid_until` is not filled; its reservation is released                                | passes                                      |
 | A deposit below the quote, or carrying assets, is not filled; Striker keeps serving                            | passes                                      |
+| An overpaid deposit is filled; the excess goes back to the client on its payout                                | passes                                      |
 | A maker quote lapses (round held by a silent taker) before a funded deposit fills: it fails, unfilled          | passes                                      |
 | A taker double-spends its coin after signing: arkd refuses, Striker drops it and rebuilds; later rounds settle | passes                                      |
 | A maker's offer spent elsewhere leaves the book; Taker B fills and Taker A is quoted at the other maker        | passes                                      |

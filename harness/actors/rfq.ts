@@ -16,6 +16,8 @@ export interface RfqQuote {
   from_amount: string;
   to_amount: string;
   valid_until: number;
+  /** Sats on the client's payout output, next to the asset. */
+  carrier_sats: string;
   profile: { offer_address: string; offer_pk_script: string };
   [k: string]: unknown;
 }

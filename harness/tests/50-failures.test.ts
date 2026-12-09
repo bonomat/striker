@@ -240,6 +240,27 @@ test(
 );
 
 test(
+  'an overpaid deposit is filled, and the excess goes back to the client with its payout',
+  { timeout: 300_000 },
+  async () => {
+    const s = await sut([maker()]);
+    const c = await rfq(s);
+    const payer = await wallet(200_000n);
+    const q = await c.quote(20n * UNIT);
+    const excess = 7_000n;
+    await payer.wallet.send({ address: q.profile.offer_address, amount: Number(BigInt(q.from_amount) + excess) });
+    const done = await c.final(q.rfq_id, 120_000);
+    assert.equal(done.state, 'settled', JSON.stringify(done));
+    const got = await waitFor(async () => {
+      const h = await holdings(env, c.address, usd.assetId);
+      return h.asset > 0n ? h : undefined;
+    }, 'client payout');
+    assert.equal(got.asset, 20n * UNIT);
+    assert.equal(got.sats, BigInt(q.carrier_sats) + excess, 'carrier plus the excess, not kept as fee');
+  },
+);
+
+test(
   "a maker's quote that lapses before the fill: the funded deposit fails cleanly, unfilled",
   { timeout: 300_000 },
   async () => {

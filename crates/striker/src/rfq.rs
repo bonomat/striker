@@ -409,7 +409,16 @@ impl Striker {
                         prev_tx: prev.get(&c.outpoint.txid).cloned(),
                     });
                     s.set(SwapState::Funded, None);
-                    self.log(format!("rfq {id}: deposit {} ({sats} sats)", c.outpoint));
+                    let excess = sats - s.from_amount;
+                    self.log(format!(
+                        "rfq {id}: deposit {} ({sats} sats{})",
+                        c.outpoint,
+                        if excess > 0 {
+                            format!(", {excess} over the quote, paid back")
+                        } else {
+                            String::new()
+                        }
+                    ));
                 }
                 Err(why) => {
                     self.log(format!("rfq {id}: not filling: {why}"));
