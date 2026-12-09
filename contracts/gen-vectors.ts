@@ -3,10 +3,46 @@
 //   node --import tsx contracts/gen-vectors.ts
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { encodeQuote, offerContract, type Quote, quoteDigest, quoteTagHash, SELL_BTC, SELL_USD } from './offer.js';
+import {
+  encodeQuote,
+  type OfferContract,
+  offerContract,
+  type OfferTerms,
+  type Quote,
+  quoteDigest,
+  quoteTagHash,
+  SELL_BTC,
+  SELL_USD,
+} from './offer.js';
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const key = (n: number) => new Uint8Array(32).fill(n);
+
+/** Everything the contract derives from its constructor values, without a quote. */
+function instanceVectors(terms: OfferTerms, c: OfferContract, operatorKey: Uint8Array) {
+  return {
+    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), sellUsd: hex(quoteTagHash(terms, SELL_USD)) },
+    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), sellUsd: hex(c.arkade.sellUsd!), renew: hex(c.renew) },
+    leaves: Object.entries(c.leafScripts).map(([name, script]) => ({ name, script: hex(script) })),
+    pkScript: hex(c.tree.pkScript),
+    address: c.address('tark', operatorKey),
+  };
+}
+
+/** One quote: its encoding, digest, signature (aux bytes zero) and the fill witness for its side. */
+function quoteVectors(terms: OfferTerms, c: OfferContract, quote: Quote, makerSecret: Uint8Array) {
+  const message = encodeQuote(quote), digest = quoteDigest(terms, quote.side, message);
+  // Fixed aux bytes make the BIP340 signature deterministic, so it can be pinned too.
+  const signature = schnorr.sign(digest, makerSecret, new Uint8Array(32));
+  return {
+    fields: Object.fromEntries(Object.entries(quote).map(([k, v]) => [k, v.toString()])),
+    makerSecret: hex(makerSecret),
+    encoded: hex(message),
+    digest: hex(digest),
+    signatureAuxZero: hex(signature),
+    fillWitness: c.fillWitness(quote.side, message, signature).map(hex),
+  };
+}
 
 export function offerVectors() {
   const operator = { key: schnorr.getPublicKey(key(0x0a)), exitDelaySeconds: 1536n };
@@ -19,7 +55,7 @@ export function offerVectors() {
     renewWindow: 43_200n,
   };
   const c = offerContract(terms, operator);
-  const quote: Quote = {
+  const sellUsd: Quote = {
     side: SELL_USD,
     rateNum: 1n,
     rateDen: 100_000n,
@@ -27,12 +63,20 @@ export function offerVectors() {
     minFill: 100_000_000n,
     expiry: 1_800_000_000n,
   };
-  const message = encodeQuote(quote), digest = quoteDigest(terms, quote.side, message);
-  // Fixed aux bytes make the BIP340 signature deterministic, so it can be pinned too.
-  const signature = schnorr.sign(digest, makerSecret, new Uint8Array(32));
+  const sellBtc: Quote = {
+    side: SELL_BTC,
+    rateNum: 100_000n,
+    rateDen: 1n,
+    floor: 10_000n,
+    minFill: 1_000n,
+    expiry: 1_800_000_000n,
+  };
+  // Group index 0x8000 is the first that needs three bytes as a script number (its top bit would
+  // read as a sign in two), so the `.gidx` push must be minimal-encoded the same by both loaders.
+  const high = { ...terms, asset: hex(key(0x0c)) + '0080' };
   return {
     description:
-      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order.',
+      'Offer contract (contracts/offer.ark → offer.json) instantiated with fixed inputs. Keys are x-only hex except striker (compressed); leaves are in tree order. `highGroupIndex` is the same instance with only the asset changed.',
     inputs: {
       operatorKey: hex(operator.key),
       exitDelaySeconds: operator.exitDelaySeconds.toString(),
@@ -42,18 +86,12 @@ export function offerVectors() {
       striker: hex(terms.striker),
       renewWindow: terms.renewWindow.toString(),
     },
-    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), sellUsd: hex(quoteTagHash(terms, SELL_USD)) },
-    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), sellUsd: hex(c.arkade.sellUsd!), renew: hex(c.renew) },
-    leaves: Object.entries(c.leafScripts).map(([name, script]) => ({ name, script: hex(script) })),
-    pkScript: hex(c.tree.pkScript),
-    address: c.address('tark', operator.key),
-    quote: {
-      fields: Object.fromEntries(Object.entries(quote).map(([k, v]) => [k, v.toString()])),
-      makerSecret: hex(makerSecret),
-      encoded: hex(message),
-      digest: hex(digest),
-      signatureAuxZero: hex(signature),
-      fillWitness: c.fillWitness(quote.side, message, signature).map(hex),
+    ...instanceVectors(terms, c, operator.key),
+    quote: quoteVectors(terms, c, sellUsd, makerSecret),
+    quoteSellBtc: quoteVectors(terms, c, sellBtc, makerSecret),
+    highGroupIndex: {
+      asset: high.asset,
+      ...instanceVectors(high, offerContract(high, operator), operator.key),
     },
   };
 }

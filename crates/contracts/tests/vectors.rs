@@ -39,12 +39,20 @@ fn n(v: &Json, path: &str) -> u64 {
 }
 
 fn offer(v: &Json) -> Offer {
+    offer_with_asset(v, s(v, "inputs.asset"))
+}
+
+/// The vectors' instance with only the asset changed.
+fn offer_with_asset(v: &Json, asset: &str) -> Offer {
     let operator = Operator {
         key: XOnlyPublicKey::from_str(s(v, "inputs.operatorKey")).expect("operator key"),
         exit_delay_seconds: n(v, "inputs.exitDelaySeconds") as u32,
     };
     Offer::new(
-        terms(v),
+        QuoteTerms {
+            asset: asset.into(),
+            ..terms(v)
+        },
         RenewTerms {
             striker: PublicKey::from_str(s(v, "inputs.striker")).expect("striker key"),
             renew_window: n(v, "inputs.renewWindow") as i64,
@@ -63,26 +71,26 @@ fn terms(v: &Json) -> QuoteTerms {
     }
 }
 
-fn quote(v: &Json) -> Quote {
+fn quote(v: &Json, at: &str) -> Quote {
+    let f = |field: &str| n(v, &format!("{at}.fields.{field}"));
     Quote {
-        side: if n(v, "quote.fields.side") == 0 {
+        side: if f("side") == 0 {
             Side::SellBtc
         } else {
             Side::SellUsd
         },
-        rate_num: n(v, "quote.fields.rateNum"),
-        rate_den: n(v, "quote.fields.rateDen"),
-        floor: n(v, "quote.fields.floor"),
-        min_fill: n(v, "quote.fields.minFill"),
-        expiry: n(v, "quote.fields.expiry"),
+        rate_num: f("rateNum"),
+        rate_den: f("rateDen"),
+        floor: f("floor"),
+        min_fill: f("minFill"),
+        expiry: f("expiry"),
     }
 }
 
-#[test]
-fn arkade_scripts() {
-    let v = vectors();
-    let o = offer(&v);
-    let scripts = v["arkadeScripts"].as_object().expect("arkadeScripts");
+/// Arkade Scripts, leaves in tree order, pkScript and address of `o` against the vectors at `at`
+/// (`v` itself or a sub-object such as `highGroupIndex`).
+fn check_instance(o: &Offer, at: &Json) {
+    let scripts = at["arkadeScripts"].as_object().expect("arkadeScripts");
     assert_eq!(scripts.len(), o.instance.arkade.len());
     for (name, expected) in scripts {
         assert_eq!(
@@ -91,13 +99,8 @@ fn arkade_scripts() {
             "{name}"
         );
     }
-}
 
-#[test]
-fn leaves_in_tree_order() {
-    let v = vectors();
-    let o = offer(&v);
-    let expected: Vec<(String, String)> = v["leaves"]
+    let expected: Vec<(String, String)> = at["leaves"]
         .as_array()
         .expect("leaves")
         .iter()
@@ -120,21 +123,45 @@ fn leaves_in_tree_order() {
             .leaf(name)
             .expect("every leaf has a control block");
     }
-}
 
-#[test]
-fn pk_script_and_address() {
-    let v = vectors();
-    let o = offer(&v);
     assert_eq!(
         hex::encode(o.instance.script_pubkey().as_bytes()),
-        s(&v, "pkScript")
+        s(at, "pkScript")
     );
-    assert_eq!(o.instance.address().encode(), s(&v, "address"));
+    assert_eq!(o.instance.address().encode(), s(at, "address"));
 }
 
 #[test]
-fn quote_tag_digest_signature_and_witness() {
+fn arkade_scripts_leaves_pk_script_and_address() {
+    let v = vectors();
+    check_instance(&offer(&v), &v);
+}
+
+/// Group index 0x8000 needs a three-byte script number: both loaders must push it the same way.
+#[test]
+fn asset_group_index_at_the_script_number_sign_boundary() {
+    let v = vectors();
+    let high = &v["highGroupIndex"];
+    let asset = s(high, "asset");
+    assert!(asset.ends_with("0080"), "group index 0x8000 (u16 LE)");
+    let o = offer_with_asset(&v, asset);
+    check_instance(&o, high);
+    let t = QuoteTerms {
+        asset: asset.into(),
+        ..terms(&v)
+    };
+    assert_eq!(
+        hex::encode(quote_tag_hash(&t, Side::SellBtc).expect("tag")),
+        s(high, "quoteTagHash.sellBtc")
+    );
+    assert_eq!(
+        hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
+        s(high, "quoteTagHash.sellUsd")
+    );
+}
+
+#[test]
+fn quote_tags() {
     let v = vectors();
     let t = terms(&v);
     assert_eq!(
@@ -145,37 +172,53 @@ fn quote_tag_digest_signature_and_witness() {
         hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
         s(&v, "quoteTagHash.sellUsd")
     );
+}
 
-    let q = quote(&v);
+/// The quote at `at` (`quote`: sell the asset, `quoteSellBtc`): encoding, digest, signature and
+/// fill witness.
+fn check_quote(v: &Json, at: &str, side: Side) {
+    let t = terms(v);
+    let q = quote(v, at);
+    assert_eq!(q.side, side, "{at} is a quote for {side:?}");
     let message = encode_quote(&q).expect("quote encodes");
-    assert_eq!(hex::encode(&message), s(&v, "quote.encoded"));
+    assert_eq!(hex::encode(&message), s(v, &format!("{at}.encoded")));
     assert_eq!(
         hex::encode(quote_digest(&t, q.side, &message).expect("digest")),
-        s(&v, "quote.digest")
+        s(v, &format!("{at}.digest"))
     );
 
-    let secret = SecretKey::from_str(s(&v, "quote.makerSecret")).expect("maker secret");
+    let secret = SecretKey::from_str(s(v, &format!("{at}.makerSecret"))).expect("maker secret");
     let maker = Keypair::from_secret_key(&Secp256k1::new(), &secret);
     let (signed, signature) = sign_quote(&t, &q, &maker, &[0; 32]).expect("signs");
     assert_eq!(signed, message);
     assert_eq!(
         hex::encode(signature.serialize()),
-        s(&v, "quote.signatureAuxZero")
+        s(v, &format!("{at}.signatureAuxZero"))
     );
 
-    let witness: Vec<String> = offer(&v)
+    let witness: Vec<String> = offer(v)
         .fill_witness(q.side, &message, &signature)
         .expect("witness")
         .iter()
         .map(hex::encode)
         .collect();
-    let expected: Vec<String> = v["quote"]["fillWitness"]
+    let expected: Vec<String> = v[at]["fillWitness"]
         .as_array()
         .expect("fillWitness")
         .iter()
         .map(|w| w.as_str().unwrap_or_default().into())
         .collect();
     assert_eq!(witness, expected);
+}
+
+#[test]
+fn sell_usd_quote_digest_signature_and_witness() {
+    check_quote(&vectors(), "quote", Side::SellUsd);
+}
+
+#[test]
+fn sell_btc_quote_digest_signature_and_witness() {
+    check_quote(&vectors(), "quoteSellBtc", Side::SellBtc);
 }
 
 #[test]
