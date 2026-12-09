@@ -33,3 +33,18 @@ Every dependency is attack surface, upgrade work and supply-chain risk, and Stri
   checked against golden vectors.
 - Test through external interfaces (Striker's API, Nostr, arkd/indexer), so tests survive
   rewrites. Each test run starts from fresh keys and does not rely on regtest wallet leftovers.
+
+## Code quality
+
+Every change leaves these green; CI (`.github/workflows/ci.yml`) checks all but the harness.
+
+- **Formatting is dprint's** (`dprint.json`): TypeScript, Rust (nightly rustfmt via
+  `scripts/rustfmt-nightly.sh`, options in `rustfmt.toml`), JSON, Markdown, TOML. Run
+  `npm run fmt` before committing; never hand-format against it. Generated files
+  (`contracts/offer.json`, `contracts/vectors/`) and the historical `spike/` are excluded.
+- **Lints:** `npm run lint` (dprint check, `tsc`, `cargo clippy --all-targets --all-features -- -D warnings`). The workspace lints in `Cargo.toml` deny `unwrap` outside tests; library code returns
+  errors. Don't silence a lint without a comment saying why.
+- **TypeScript is strict** (`strict`, `noUncheckedIndexedAccess`); no `any` in new library code
+  except at a documented SDK boundary.
+- **Tests:** `npm test` and `cargo test` (offline, both loaders against the vectors), and
+  `npm run harness` against regtest for anything touching covenants, settlement or the API.

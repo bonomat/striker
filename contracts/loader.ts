@@ -10,17 +10,24 @@
 //
 // Tokens: `OP_N` (0–16) small ints, `OP_X` opcodes, decimal script numbers, `0x…` byte pushes.
 // Leaves keep the artifact's spend-group order, which fixes the tree and so the address.
-import { arkade, asset, VtxoScript, type TapLeafScript } from '@arkade-os/sdk';
+import { arkade, asset, type TapLeafScript, VtxoScript } from '@arkade-os/sdk';
 import { Script } from '@scure/btc-signer';
 
 export interface Artifact {
   contractName: string;
   constructorInputs: { name: string; type: string }[];
-  functions: { name: string; arkade?: { inputs: { name: string; type: string }[]; asm: string[] }; leaves: { name: string; witness: { name: string; type: string; injected?: boolean }[]; asm: string[] }[] }[];
+  functions: {
+    name: string;
+    arkade?: { inputs: { name: string; type: string }[]; asm: string[] };
+    leaves: { name: string; witness: { name: string; type: string; injected?: boolean }[]; asm: string[] }[];
+  }[];
 }
 
 /** What the operator contributes to every instance: its signer key and unilateral exit delay. */
-export interface Operator { key: Uint8Array; exitDelaySeconds: bigint }
+export interface Operator {
+  key: Uint8Array;
+  exitDelaySeconds: bigint;
+}
 /** Constructor values by name: `pubkey`/`bytes32`/`bytes` as bytes, `int` as bigint, `AssetId` as its string id. */
 export type Args = Record<string, Uint8Array | bigint | string>;
 
@@ -29,7 +36,9 @@ const hexBytes = (s: string) => Uint8Array.from(Buffer.from(s, 'hex'));
 
 /** BIP68: type flag (bit 22) and the delay in units of 512 seconds. */
 export function bip68Seconds(seconds: bigint): bigint {
-  if (seconds <= 0n || seconds % 512n !== 0n || seconds / 512n > 0xffffn) throw new RangeError(`exit delay ${seconds}s is not a positive multiple of 512 below 2^25`);
+  if (seconds <= 0n || seconds % 512n !== 0n || seconds / 512n > 0xffffn) {
+    throw new RangeError(`exit delay ${seconds}s is not a positive multiple of 512 below 2^25`);
+  }
   return (1n << 22n) | (seconds / 512n);
 }
 
@@ -40,11 +49,13 @@ function flatten(artifact: Artifact, args: Args): Map<string, Op> {
     const v = args[name];
     if (v === undefined) throw new Error(`${artifact.contractName}: missing constructor value "${name}"`);
     if (type === 'AssetId') {
-      const id = asset.AssetId.fromString(String(v)).serialize();   // txid (32) ‖ gidx (u16 LE)
+      const id = asset.AssetId.fromString(String(v)).serialize(); // txid (32) ‖ gidx (u16 LE)
       out.set(`${name}.txid`, id.slice(0, 32).reverse());
       out.set(`${name}.gidx`, BigInt(new DataView(id.buffer, id.byteOffset + 32, 2).getUint16(0, true)));
     } else if (type === 'pubkey' || type === 'bytes32') {
-      if (!(v instanceof Uint8Array) || v.length !== 32) throw new Error(`${artifact.contractName}: "${name}" must be 32 bytes`);
+      if (!(v instanceof Uint8Array) || v.length !== 32) {
+        throw new Error(`${artifact.contractName}: "${name}" must be 32 bytes`);
+      }
       out.set(name, v);
     } else if (type === 'bytes') {
       if (!(v instanceof Uint8Array)) throw new Error(`${artifact.contractName}: "${name}" must be bytes`);
@@ -60,7 +71,9 @@ function flatten(artifact: Artifact, args: Args): Map<string, Op> {
 /** Script encoders take numbers, not bigints; every value here is far below 2^53. */
 const num = (v: Op): Op => {
   if (typeof v !== 'bigint') return v;
-  if (v > BigInt(Number.MAX_SAFE_INTEGER) || v < -BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError(`script number ${v} out of range`);
+  if (v > BigInt(Number.MAX_SAFE_INTEGER) || v < -BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(`script number ${v} out of range`);
+  }
   return Number(v);
 };
 
@@ -105,26 +118,30 @@ export function instantiate(artifact: Artifact, args: Args, operator: Operator):
   }
   const leafScripts: Record<string, Uint8Array> = {};
   const order: Uint8Array[] = [];
-  for (const f of artifact.functions) for (const l of f.leaves) {
-    const script = Script.encode(ops(l.asm, p => {
-      if (p === 'OPERATOR_KEY') return operator.key;
-      if (p.startsWith('OPERATOR_KEY:')) {
-        const fn = arkadeScripts[p.slice('OPERATOR_KEY:'.length)];
-        if (!fn) throw new Error(`${l.name}: <${p}> names no Arkade Script function`);
-        return arkade.computeArkadeScriptPublicKey(operator.key, fn);
-      }
-      if (p === 'OPERATOR_EXIT_DELAY') return bip68Seconds(operator.exitDelaySeconds);
-      const v = values.get(p);
-      if (v === undefined) throw new Error(`${l.name}: unresolved placeholder <${p}>`);
-      return v;
-    }) as any);
-    if (leafScripts[l.name]) throw new Error(`duplicate leaf name ${l.name}`);
-    leafScripts[l.name] = script;
-    order.push(script);
+  for (const f of artifact.functions) {
+    for (const l of f.leaves) {
+      const script = Script.encode(ops(l.asm, p => {
+        if (p === 'OPERATOR_KEY') return operator.key;
+        if (p.startsWith('OPERATOR_KEY:')) {
+          const fn = arkadeScripts[p.slice('OPERATOR_KEY:'.length)];
+          if (!fn) throw new Error(`${l.name}: <${p}> names no Arkade Script function`);
+          return arkade.computeArkadeScriptPublicKey(operator.key, fn);
+        }
+        if (p === 'OPERATOR_EXIT_DELAY') return bip68Seconds(operator.exitDelaySeconds);
+        const v = values.get(p);
+        if (v === undefined) throw new Error(`${l.name}: unresolved placeholder <${p}>`);
+        return v;
+      }) as any);
+      if (leafScripts[l.name]) throw new Error(`duplicate leaf name ${l.name}`);
+      leafScripts[l.name] = script;
+      order.push(script);
+    }
   }
   const tree = new VtxoScript(order);
   return {
-    arkade: arkadeScripts, leafScripts, tree,
+    arkade: arkadeScripts,
+    leafScripts,
+    tree,
     leaf: name => {
       const s = leafScripts[name];
       if (!s) throw new Error(`no leaf ${name}`);

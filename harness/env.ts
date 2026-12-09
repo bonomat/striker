@@ -1,14 +1,21 @@
 // The regtest world the harness tests in: Ark Labs' arkade-regtest stack (pinned in
 // scripts/regtest.mjs, arkd ≥ 0.9.27 from .env.regtest) plus a Nostr relay. Everything here talks
 // to that infrastructure only; nothing imports the system under test.
+import {
+  ArkAddress,
+  EsploraProvider,
+  InMemoryContractRepository,
+  InMemoryWalletRepository,
+  RestArkProvider,
+  RestIndexerProvider,
+  SingleKey,
+  type VirtualCoin,
+  Wallet,
+} from '@arkade-os/sdk';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import {
-  ArkAddress, EsploraProvider, InMemoryContractRepository, InMemoryWalletRepository, RestArkProvider,
-  RestIndexerProvider, SingleKey, Wallet, type VirtualCoin,
-} from '@arkade-os/sdk';
 
 export const ARK_URL = process.env.ARK_URL ?? 'http://localhost:7070';
 export const ESPLORA_URL = process.env.ESPLORA_URL ?? 'http://localhost:3000/api';
@@ -37,7 +44,11 @@ export async function connect() {
   const ark = new RestArkProvider(ARK_URL);
   const indexer = new RestIndexerProvider(ARK_URL);
   let info;
-  try { info = await ark.getInfo(); } catch (cause) { throw new Error('Start the stack with: npm run regtest -- start', { cause }); }
+  try {
+    info = await ark.getInfo();
+  } catch (cause) {
+    throw new Error('Start the stack with: npm run regtest -- start', { cause });
+  }
   assert.equal(info.network, 'regtest');
   const version = /^v?(\d+)\.(\d+)\.(\d+)/.exec(info.version ?? '');
   assert.ok(version, `arkd reports no version ("${info.version}")`);
@@ -53,14 +64,32 @@ export async function connect() {
 async function relayUp() {
   const reachable = () => new Promise<boolean>(resolve => {
     const ws = new WebSocket(RELAY);
-    ws.onopen = () => { ws.close(); resolve(true); };
+    ws.onopen = () => {
+      ws.close();
+      resolve(true);
+    };
     ws.onerror = () => resolve(false);
   });
   if (await reachable()) return;
   if (process.env.STRIKER_RELAY) throw new Error(`no Nostr relay at ${RELAY}`);
-  execFileSync('docker', ['run', '-d', '--rm', '--name', 'striker-harness-strfry', '-p', '127.0.0.1:7777:7777',
-    '--tmpfs', '/app/strfry-db', '--ulimit', 'nofile=1000000:1000000', '--entrypoint', 'sh', 'dockurr/strfry:1.0.4', '-c',
-    'sed \'s#plugin = "/app/write-policy.py"#plugin = ""#\' /etc/strfry.conf.default > /etc/strfry.conf && exec /app/strfry.sh'], { stdio: 'pipe' });
+  execFileSync('docker', [
+    'run',
+    '-d',
+    '--rm',
+    '--name',
+    'striker-harness-strfry',
+    '-p',
+    '127.0.0.1:7777:7777',
+    '--tmpfs',
+    '/app/strfry-db',
+    '--ulimit',
+    'nofile=1000000:1000000',
+    '--entrypoint',
+    'sh',
+    'dockurr/strfry:1.0.4',
+    '-c',
+    'sed \'s#plugin = "/app/write-policy.py"#plugin = ""#\' /etc/strfry.conf.default > /etc/strfry.conf && exec /app/strfry.sh',
+  ], { stdio: 'pipe' });
   await waitFor(async () => (await reachable()) || undefined, 'strfry', 30_000);
 }
 
@@ -81,7 +110,9 @@ function refillFaucet(needed: number) {
   const { boarding_address } = JSON.parse(regtest('ark', 'receive'));
   regtest('faucet', boarding_address, '5', '--confirm');
   for (let attempt = 0; attempt < 10 && offchain() < needed + 1_000_000; attempt++) {
-    try { regtest('ark', 'settle', '--password', 'secret'); } catch { /* nothing to settle yet */ }
+    try {
+      regtest('ark', 'settle', '--password', 'secret');
+    } catch { /* nothing to settle yet */ }
     if (offchain() < needed + 1_000_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);
   }
   if (offchain() < needed) throw new Error('Faucet refill did not settle');
@@ -100,7 +131,12 @@ export async function coinsAt(env: Env, address: string): Promise<VirtualCoin[]>
   const script = hex(ArkAddress.decode(address).pkScript);
   const out = new Map<string, VirtualCoin>();
   for (let pageIndex = 1, total = 1; pageIndex <= total; pageIndex++) {
-    const { vtxos, page } = await env.indexer.getVtxos({ scripts: [script], spendableOnly: true, pageIndex, pageSize: 100 });
+    const { vtxos, page } = await env.indexer.getVtxos({
+      scripts: [script],
+      spendableOnly: true,
+      pageIndex,
+      pageSize: 100,
+    });
     for (const v of vtxos) out.set(`${v.txid}:${v.vout}`, v);
     total = page?.total ?? 1;
   }
@@ -113,19 +149,27 @@ export const assetOf = (c: VirtualCoin, assetId: string) =>
 /** Sats and one asset's units held at an address. */
 export async function holdings(env: Env, address: string, assetId: string) {
   const coins = await coinsAt(env, address);
-  return { sats: coins.reduce((s, c) => s + BigInt(c.value), 0n), asset: coins.reduce((s, c) => s + assetOf(c, assetId), 0n), coins };
+  return {
+    sats: coins.reduce((s, c) => s + BigInt(c.value), 0n),
+    asset: coins.reduce((s, c) => s + assetOf(c, assetId), 0n),
+    coins,
+  };
 }
 
 // ---------------------------------------------------------------- wallets
 
 const wallets: Wallet[] = [];
-export async function disposeWallets() { await Promise.all(wallets.splice(0).map(w => w.dispose())); }
+export async function disposeWallets() {
+  await Promise.all(wallets.splice(0).map(w => w.dispose()));
+}
 
 /** A plain Ark wallet the harness itself drives (the bank that issues the test asset). */
 export async function harnessWallet(env: Env, secret: Uint8Array) {
   const identity = SingleKey.fromPrivateKey(secret);
   const wallet = await Wallet.create({
-    identity, arkProvider: env.ark, indexerProvider: env.indexer,
+    identity,
+    arkProvider: env.ark,
+    indexerProvider: env.indexer,
     onchainProvider: new EsploraProvider(ESPLORA_URL, { forcePolling: true, pollingInterval: 2000 }),
     storage: { walletRepository: new InMemoryWalletRepository(), contractRepository: new InMemoryContractRepository() },
     settlementConfig: false,
@@ -139,7 +183,10 @@ export async function issueAsset(env: Env, ticker = 'USD', units = 1_000_000n * 
   const bank = await harnessWallet(env, freshSecret());
   faucet(bank.address, 200_000);
   await waitFor(async () => (await holdings(env, bank.address, '')).sats >= 200_000n || undefined, 'bank funding');
-  const { assetId } = await bank.wallet.assetManager.issue({ amount: units, metadata: { name: `Test ${ticker}`, ticker, decimals: 8 } });
+  const { assetId } = await bank.wallet.assetManager.issue({
+    amount: units,
+    metadata: { name: `Test ${ticker}`, ticker, decimals: 8 },
+  });
   await waitFor(async () => (await holdings(env, bank.address, assetId)).asset >= units || undefined, 'asset issuance');
   return {
     assetId,
@@ -151,7 +198,12 @@ export async function issueAsset(env: Env, ticker = 'USD', units = 1_000_000n * 
 }
 
 /** Sats and asset units an address must hold, funded from faucet and bank; waits until visible. */
-export async function fund(env: Env, address: string, sats: bigint, asset?: { issuer: Awaited<ReturnType<typeof issueAsset>>; units: bigint }) {
+export async function fund(
+  env: Env,
+  address: string,
+  sats: bigint,
+  asset?: { issuer: Awaited<ReturnType<typeof issueAsset>>; units: bigint },
+) {
   if (sats > 0n) faucet(address, sats);
   if (asset) await asset.issuer.send(address, asset.units);
   await waitFor(async () => {

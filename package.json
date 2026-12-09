@@ -9,7 +9,9 @@
     "spike": "node --import tsx --test --test-concurrency=1 spike/*.test.ts",
     "harness": "node --import tsx --test --test-concurrency=1 harness/tests/*.test.ts",
     "contracts": "arkadec contracts/offer.ark -o contracts/offer.json && node --import tsx contracts/gen-vectors.ts",
-    "test": "node --import tsx --test contracts/*.test.ts"
+    "test": "node --import tsx --test contracts/*.test.ts",
+    "fmt": "dprint fmt",
+    "lint": "dprint check && tsc --noEmit -p tsconfig.json && cargo clippy --all-targets --all-features -- -D warnings"
   },
   "dependencies": {
     "@arkade-os/sdk": "0.5.20",

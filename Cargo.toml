@@ -6,3 +6,15 @@ members = ["crates/contracts"]
 edition = "2021"
 license = "MIT"
 publish = false
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+print_stderr = "warn"
+print_stdout = "warn"
+unwrap_used = "warn"
+unwrap_in_result = "warn"
+redundant_clone = "warn"
+wildcard_enum_match_arm = "warn"
+
+[workspace.lints.rust]
+unused_qualifications = "warn"

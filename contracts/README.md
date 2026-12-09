@@ -3,14 +3,14 @@
 The covenants Striker settles with, written once in Arkade Language and shared by every
 implementation. Rust and TypeScript load the same compiled artifact; golden vectors pin the bytes.
 
-| File | What |
-|---|---|
-| [offer.ark](./offer.ark) | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit |
-| `offer.json` | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand |
-| [loader.ts](./loader.ts) | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn` |
-| [offer.ts](./offer.ts) | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness |
-| [crates/contracts](../crates/contracts) | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json` |
-| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address, quote digest, fill witness |
+| File                                       | What                                                                                                                                        |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| [offer.ark](./offer.ark)                   | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit                 |
+| `offer.json`                               | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand                                                                   |
+| [loader.ts](./loader.ts)                   | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn`                    |
+| [offer.ts](./offer.ts)                     | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness |
+| [crates/contracts](../crates/contracts)    | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json`                              |
+| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address, quote digest, fill witness                                           |
 
 ```sh
 cargo install arkade-compiler --version 0.2.0 --locked   # once: the pinned compiler

@@ -5,7 +5,7 @@ import { asset } from '@arkade-os/sdk';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { readFileSync } from 'node:fs';
-import { instantiate, type Artifact, type Instance, type Operator } from './loader.js';
+import { type Artifact, type Instance, instantiate, type Operator } from './loader.js';
 
 export const OFFER_ARTIFACT: Artifact = JSON.parse(readFileSync(new URL('./offer.json', import.meta.url), 'utf8'));
 
@@ -18,19 +18,36 @@ export const QUOTE_TAG = 'striker/quote/v2';
 export const QUOTE_LENGTH = 40;
 const MAX_U63 = (1n << 63n) - 1n;
 
-export interface Quote { side: Side; rateNum: bigint; rateDen: bigint; floor: bigint; minFill: bigint; expiry: bigint }
+export interface Quote {
+  side: Side;
+  rateNum: bigint;
+  rateDen: bigint;
+  floor: bigint;
+  minFill: bigint;
+  expiry: bigint;
+}
 /** What a quote signature is bound to: one maker key, one epoch, one asset (and the side). */
-export interface QuoteTerms { maker: Uint8Array; epoch: bigint; asset: string }
+export interface QuoteTerms {
+  maker: Uint8Array;
+  epoch: bigint;
+  asset: string;
+}
 /** Who may renew the offer, and from when: Striker's tree-signer key (33-byte compressed; its
  * x-only form signs the renew leaf, its hex is the batch's only allowed cosigner) and the number
  * of seconds before the coin's expiry from which renewal opens. */
-export interface RenewTerms { striker: Uint8Array; renewWindow: bigint }
+export interface RenewTerms {
+  striker: Uint8Array;
+  renewWindow: bigint;
+}
 export interface OfferTerms extends QuoteTerms, RenewTerms {}
 
 const concat = (...parts: Uint8Array[]) => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.length; }
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
   return out;
 };
 export function u64(v: bigint): Uint8Array {
@@ -80,14 +97,20 @@ export function offerContract(t: OfferTerms, operator: Operator): OfferContract 
   if (t.renewWindow <= 0n) throw new RangeError('renew window must be positive');
   const cosigner = Buffer.from(t.striker).toString('hex');
   const inst = instantiate(OFFER_ARTIFACT, {
-    maker: t.maker, asset: t.asset,
-    tagSellBtc: quoteTagHash(t, SELL_BTC), tagSellUsd: quoteTagHash(t, SELL_USD),
-    striker: t.striker.slice(1), cosigner: new TextEncoder().encode(cosigner), renewWindow: t.renewWindow,
+    maker: t.maker,
+    asset: t.asset,
+    tagSellBtc: quoteTagHash(t, SELL_BTC),
+    tagSellUsd: quoteTagHash(t, SELL_USD),
+    striker: t.striker.slice(1),
+    cosigner: new TextEncoder().encode(cosigner),
+    renewWindow: t.renewWindow,
   }, operator);
   return {
-    ...inst, ...t,
+    ...inst,
+    ...t,
     fill: [inst.arkade.sellBtc!, inst.arkade.sellUsd!],
-    renew: inst.arkade.renew!, cosigner,
+    renew: inst.arkade.renew!,
+    cosigner,
     leaves: { fill: ['sellBtc', 'sellUsd'], renew: 'renew', owner: 'owner', exit: 'exit' },
     fillWitness: (side, quote, signature) => inst.witness(FILL_FN[side], { quoteSig: signature, quote }),
   };

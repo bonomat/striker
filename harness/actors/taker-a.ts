@@ -1,7 +1,7 @@
 // Taker A: Ark Labs' own Intents client (./taker-a/client.mjs) as a separate process.
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { faucet, freshSecret, hex, type Env } from '../env.js';
+import { type Env, faucet, freshSecret, hex } from '../env.js';
 import { jsonProcess } from '../process.js';
 
 const DIR = fileURLToPath(new URL('./taker-a/', import.meta.url));
@@ -17,13 +17,25 @@ export interface TakerAOrder {
 
 /** Starts a Taker A with a fresh key, funds its wallet from the faucet, and lets it trade once. */
 export async function takerA(env: Env, order: TakerAOrder, label = 'taker A') {
-  if (!existsSync(`${DIR}node_modules/@arkade-os/swap`)) throw new Error('Install Taker A first: (cd harness/actors/taker-a && npm ci)');
+  if (!existsSync(`${DIR}node_modules/@arkade-os/swap`)) {
+    throw new Error('Install Taker A first: (cd harness/actors/taker-a && npm ci)');
+  }
   const needSats = order.maxFromAmount + 5_000n;
-  const p = jsonProcess(process.execPath, ['--experimental-eventsource', `${DIR}client.mjs`, JSON.stringify({
-    secretHex: hex(freshSecret()), arkUrl: env.arkUrl, esploraUrl: env.esploraUrl, relays: env.relays,
-    solverPubkey: order.solverPubkey, wantAsset: order.wantAsset, amount: order.amount.toString(),
-    maxFromAmount: order.maxFromAmount.toString(), needSats: needSats.toString(),
-  })], { label });
+  const p = jsonProcess(process.execPath, [
+    '--experimental-eventsource',
+    `${DIR}client.mjs`,
+    JSON.stringify({
+      secretHex: hex(freshSecret()),
+      arkUrl: env.arkUrl,
+      esploraUrl: env.esploraUrl,
+      relays: env.relays,
+      solverPubkey: order.solverPubkey,
+      wantAsset: order.wantAsset,
+      amount: order.amount.toString(),
+      maxFromAmount: order.maxFromAmount.toString(),
+      needSats: needSats.toString(),
+    }),
+  ], { label });
   const ready = await p.next('ready', undefined, 60_000);
   // Not `fund()`: the client spends the coin into its deposit as soon as it sees it, so polling
   // its address races the client. Its own `requesting` event says the funds arrived.

@@ -13,10 +13,16 @@ export function jsonProcess(command: string, args: string[], opts: { cwd?: strin
   let stderr = '';
   let exitCode: number | null | undefined;
   const tail = () => (stderr ? `\n${opts.label} stderr:\n${stderr.slice(-3000)}` : '');
-  child.stderr.on('data', d => { stderr += d; });
+  child.stderr.on('data', d => {
+    stderr += d;
+  });
   createInterface({ input: child.stdout }).on('line', line => {
     let e: Event;
-    try { e = { ...JSON.parse(line), at: performance.now() }; } catch { return; }
+    try {
+      e = { ...JSON.parse(line), at: performance.now() };
+    } catch {
+      return;
+    }
     if (typeof e.event !== 'string') return;
     seen.push(e);
     for (const w of waiters.splice(0)) {
@@ -40,11 +46,25 @@ export function jsonProcess(command: string, args: string[], opts: { cwd?: strin
       const hit = seen.find(match);
       if (hit) return Promise.resolve(hit);
       const err = seen.find(e => e.event === 'error');
-      if (err && name !== 'error') return Promise.reject(new Error(`${opts.label} ${err.name ?? 'error'}: ${err.message}`));
-      if (exitCode !== undefined) return Promise.reject(new Error(`${opts.label} already exited (${exitCode})${tail()}`));
+      if (err && name !== 'error') {
+        return Promise.reject(new Error(`${opts.label} ${err.name ?? 'error'}: ${err.message}`));
+      }
+      if (exitCode !== undefined) {
+        return Promise.reject(new Error(`${opts.label} already exited (${exitCode})${tail()}`));
+      }
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`${opts.label}: no "${name}" in ${ms} ms${tail()}`)), ms);
-        waiters.push({ match, resolve: e => { clearTimeout(timer); resolve(e); }, reject: e => { clearTimeout(timer); reject(e); } });
+        waiters.push({
+          match,
+          resolve: e => {
+            clearTimeout(timer);
+            resolve(e);
+          },
+          reject: e => {
+            clearTimeout(timer);
+            reject(e);
+          },
+        });
       });
     },
     async stop() {

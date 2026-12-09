@@ -1,16 +1,30 @@
 // Taker A (Ark Labs' own Intents client, over Nostr RFQ) against the system under test.
 // Run: npm run regtest -- start; (cd harness/actors/taker-a && npm ci); npm run harness
-import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { connect, disposeWallets, harnessWallet, holdings, issueAsset, freshSecret, waitFor, type Env } from '../env.js';
-import { takerA, type TakerA } from '../actors/taker-a.js';
+import { after, before, test } from 'node:test';
+import { type TakerA, takerA } from '../actors/taker-a.js';
+import {
+  connect,
+  disposeWallets,
+  type Env,
+  freshSecret,
+  harnessWallet,
+  holdings,
+  issueAsset,
+  waitFor,
+} from '../env.js';
 import { launch, type MakerSpec, type Sut } from '../sut.js';
 
-const UNIT = 100_000_000n;                      // asset base units per whole USD (8 decimals)
+const UNIT = 100_000_000n; // asset base units per whole USD (8 decimals)
 /** 100 000 USD/BTC: 1 000 sats per USD, i.e. 1/100 000 sats per base unit. */
 const PRICE = { num: 1n, den: 100_000n };
 const FEE = 500n;
-const maker = (over: Partial<MakerSpec> = {}): MakerSpec => ({ rate: PRICE, offerSats: 100_000n, offerUnits: 1_000n * UNIT, ...over });
+const maker = (over: Partial<MakerSpec> = {}): MakerSpec => ({
+  rate: PRICE,
+  offerSats: 100_000n,
+  offerUnits: 1_000n * UNIT,
+  ...over,
+});
 /** Sats a maker must get for `units` at its own rate, rounded up. */
 const owed = (units: bigint, rate = PRICE) => (units * rate.num + rate.den - 1n) / rate.den;
 
@@ -24,7 +38,10 @@ before(async () => {
   usd = await issueAsset(env);
   feeAddress = (await harnessWallet(env, freshSecret())).address;
 });
-after(async () => { await Promise.all(running.splice(0).map(s => s.stop())); await disposeWallets(); });
+after(async () => {
+  await Promise.all(running.splice(0).map(s => s.stop()));
+  await disposeWallets();
+});
 
 async function sut(makers: MakerSpec[]) {
   const s = await launch(env, usd, makers, { feeSats: FEE, feeAddress });
@@ -56,7 +73,12 @@ test('Taker A alone: quote over Nostr, deposit, settled by arkd', { timeout: 300
   const before = await holdings(env, offer, usd.assetId);
   const want = 50n * UNIT;
 
-  const t = await takerA(env, { solverPubkey: s.solverPubkey, wantAsset: usd.assetId, amount: want, maxFromAmount: owed(want) + 2_000n });
+  const t = await takerA(env, {
+    solverPubkey: s.solverPubkey,
+    wantAsset: usd.assetId,
+    amount: want,
+    maxFromAmount: owed(want) + 2_000n,
+  });
   try {
     const { fromAmount } = await settled(t, want);
     assert.ok(fromAmount <= owed(want) + 2_000n, 'the client paid no more than it accepted');
@@ -67,30 +89,57 @@ test('Taker A alone: quote over Nostr, deposit, settled by arkd', { timeout: 300
       return h.asset < before.asset ? h : undefined;
     }, 'maker change');
     assert.equal(before.asset - after.asset, want, 'maker sold exactly what the client bought');
-    assert.ok(after.sats - before.sats >= owed(want), `maker got ${after.sats - before.sats} sats, its price is ${owed(want)}`);
-  } finally { await t.stop(); }
+    assert.ok(
+      after.sats - before.sats >= owed(want),
+      `maker got ${after.sats - before.sats} sats, its price is ${owed(want)}`,
+    );
+  } finally {
+    await t.stop();
+  }
 });
 
-test('two Taker A at once against one maker settle in one transaction',
-  { timeout: 300_000, todo: 'the spike solver fills one deposit at a time; batching is a rewrite goal' }, async () => {
-    const s = await sut([maker()]);
-    const want = 20n * UNIT;
-    const order = { solverPubkey: s.solverPubkey, wantAsset: usd.assetId, amount: want, maxFromAmount: owed(want) + 2_000n };
-    const [a, b] = await Promise.all([takerA(env, order, 'taker A1'), takerA(env, order, 'taker A2')]);
-    try {
-      const [fa, fb] = await Promise.all([settled(a, want), settled(b, want)]);
-      assert.equal(fa.fillTxid, fb.fillTxid, 'both deposits filled in one transaction');
-    } finally { await Promise.all([a.stop(), b.stop()]); }
-  });
+test('two Taker A at once against one maker settle in one transaction', {
+  timeout: 300_000,
+  todo: 'the spike solver fills one deposit at a time; batching is a rewrite goal',
+}, async () => {
+  const s = await sut([maker()]);
+  const want = 20n * UNIT;
+  const order = {
+    solverPubkey: s.solverPubkey,
+    wantAsset: usd.assetId,
+    amount: want,
+    maxFromAmount: owed(want) + 2_000n,
+  };
+  const [a, b] = await Promise.all([takerA(env, order, 'taker A1'), takerA(env, order, 'taker A2')]);
+  try {
+    const [fa, fb] = await Promise.all([settled(a, want), settled(b, want)]);
+    assert.equal(fa.fillTxid, fb.fillTxid, 'both deposits filled in one transaction');
+  } finally {
+    await Promise.all([a.stop(), b.stop()]);
+  }
+});
 
-test('two makers: Taker A is quoted the better price',
-  { timeout: 300_000, todo: 'the spike holds one maker book' }, async () => {
-    const cheap = { num: 95n, den: 10_000_000n };   // 95 000 USD/BTC: fewer sats per unit
+test(
+  'two makers: Taker A is quoted the better price',
+  { timeout: 300_000, todo: 'the spike holds one maker book' },
+  async () => {
+    const cheap = { num: 95n, den: 10_000_000n }; // 95 000 USD/BTC: fewer sats per unit
     const s = await sut([maker(), maker({ rate: cheap })]);
     const want = 10n * UNIT;
-    const t = await takerA(env, { solverPubkey: s.solverPubkey, wantAsset: usd.assetId, amount: want, maxFromAmount: owed(want) + 2_000n });
+    const t = await takerA(env, {
+      solverPubkey: s.solverPubkey,
+      wantAsset: usd.assetId,
+      amount: want,
+      maxFromAmount: owed(want) + 2_000n,
+    });
     try {
       const { fromAmount } = await settled(t, want);
-      assert.ok(fromAmount < owed(want) + FEE, `quoted ${fromAmount} sats; the cheaper maker asks ${owed(want, cheap)}`);
-    } finally { await t.stop(); }
-  });
+      assert.ok(
+        fromAmount < owed(want) + FEE,
+        `quoted ${fromAmount} sats; the cheaper maker asks ${owed(want, cheap)}`,
+      );
+    } finally {
+      await t.stop();
+    }
+  },
+);

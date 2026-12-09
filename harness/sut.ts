@@ -15,7 +15,7 @@
 //   error    { name, message }           fatal; e.g. `unsupported` for a config it cannot serve
 // SIGTERM stops it. Everything else the harness checks itself, on arkd's indexer.
 import { fileURLToPath } from 'node:url';
-import { fund, hex, freshSecret, type Env, type issueAsset } from './env.js';
+import { type Env, freshSecret, fund, hex, type issueAsset } from './env.js';
 import { jsonProcess } from './process.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -40,34 +40,67 @@ export interface LaunchConfig {
   makers: MakerConfig[];
 }
 
-export interface MakerSpec { rate: { num: bigint; den: bigint }; offerSats: bigint; offerUnits: bigint; minFill?: bigint }
+export interface MakerSpec {
+  rate: { num: bigint; den: bigint };
+  offerSats: bigint;
+  offerUnits: bigint;
+  minFill?: bigint;
+}
 
 /** Launches the SUT with fresh keys, funds each maker's wallet, and waits until it is ready. */
-export async function launch(env: Env, asset: Awaited<ReturnType<typeof issueAsset>>, makers: MakerSpec[],
-  opts: { feeSats?: bigint; feeAddress: string; label?: string }) {
+export async function launch(
+  env: Env,
+  asset: Awaited<ReturnType<typeof issueAsset>>,
+  makers: MakerSpec[],
+  opts: { feeSats?: bigint; feeAddress: string; label?: string },
+) {
   const config: LaunchConfig = {
-    arkUrl: env.arkUrl, esploraUrl: env.esploraUrl, relays: env.relays,
+    arkUrl: env.arkUrl,
+    esploraUrl: env.esploraUrl,
+    relays: env.relays,
     striker: { secretHex: hex(freshSecret()), feeSats: String(opts.feeSats ?? 500n), feeAddress: opts.feeAddress },
     makers: makers.map(m => ({
-      secretHex: hex(freshSecret()), assetId: asset.assetId,
+      secretHex: hex(freshSecret()),
+      assetId: asset.assetId,
       rate: { num: String(m.rate.num), den: String(m.rate.den) },
-      offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) }, minFill: String(m.minFill ?? 1n),
+      offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) },
+      minFill: String(m.minFill ?? 1n),
     })),
   };
   const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : DEFAULT_SUT;
-  const p = jsonProcess(command[0]!, [...command.slice(1), JSON.stringify(config)], { cwd: ROOT, label: opts.label ?? 'SUT' });
+  const p = jsonProcess(command[0]!, [...command.slice(1), JSON.stringify(config)], {
+    cwd: ROOT,
+    label: opts.label ?? 'SUT',
+  });
   try {
     const wallets = await p.next('wallets', undefined, 60_000);
     // Each maker wallet gets its offer's sats plus headroom for fees and the asset carrier coin.
-    await Promise.all(makers.map((m, i) => fund(env, wallets.makers[i].address, m.offerSats + 20_000n, { issuer: asset, units: m.offerUnits })));
+    await Promise.all(
+      makers.map((m, i) =>
+        fund(env, wallets.makers[i].address, m.offerSats + 20_000n, { issuer: asset, units: m.offerUnits })
+      ),
+    );
     const ready = await p.next('ready', undefined, 120_000);
     return {
-      ...p, config,
+      ...p,
+      config,
       solverPubkey: ready.solverPubkey as string,
-      makers: (ready.makers as { pubkey: string; epoch: string; striker: string; renewWindow: string; offerAddress: string }[]).map((m, i) => ({
-        ...m, spec: makers[i]!, secretHex: config.makers[i]!.secretHex })),
+      makers: (ready.makers as {
+        pubkey: string;
+        epoch: string;
+        striker: string;
+        renewWindow: string;
+        offerAddress: string;
+      }[]).map((m, i) => ({
+        ...m,
+        spec: makers[i]!,
+        secretHex: config.makers[i]!.secretHex,
+      })),
       logs: () => p.seen.filter(e => e.event === 'log').map(e => e.line as string),
     };
-  } catch (e) { await p.stop(); throw e; }
+  } catch (e) {
+    await p.stop();
+    throw e;
+  }
 }
 export type Sut = Awaited<ReturnType<typeof launch>>;
