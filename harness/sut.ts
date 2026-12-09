@@ -35,6 +35,8 @@ export interface MakerConfig {
   offer: { sats: string; assetUnits: string };
   /** Smallest fill, in asset base units. */
   minFill: string;
+  /** Optional: seconds the maker's signed quote stands once its offer rests (default: an hour). */
+  quoteTtlSecs?: string;
 }
 export interface LaunchConfig {
   arkUrl: string;
@@ -49,6 +51,7 @@ export interface MakerSpec {
   offerSats: bigint;
   offerUnits: bigint;
   minFill?: bigint;
+  quoteTtlSecs?: bigint;
 }
 
 /** Launches the SUT with fresh keys, funds each maker's wallet, and waits until it is ready. */
@@ -69,6 +72,7 @@ export async function launch(
       rate: { num: String(m.rate.num), den: String(m.rate.den) },
       offer: { sats: String(m.offerSats), assetUnits: String(m.offerUnits) },
       minFill: String(m.minFill ?? 1n),
+      ...(m.quoteTtlSecs === undefined ? {} : { quoteTtlSecs: String(m.quoteTtlSecs) }),
     })),
   };
   const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : DEFAULT_SUT;

@@ -55,6 +55,9 @@ struct MakerConfig {
     rate: RateConfig,
     offer: OfferConfig,
     min_fill: String,
+    /// Seconds the maker's signed quote stands from when it rests (default an hour).
+    #[serde(default)]
+    quote_ttl_secs: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,11 +121,6 @@ async fn run() -> Result<()> {
         json!({ "makers": makers.iter().map(|m| json!({ "address": m.address().encode() })).collect::<Vec<_>>() }),
     );
 
-    let expiry = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-        + 3_600;
     let mut offers: Vec<RestingOffer> = vec![];
     for (maker, m) in makers.iter().zip(&cfg.makers) {
         let spec = OfferSpec {
@@ -132,7 +130,7 @@ async fn run() -> Result<()> {
             min_fill: amount(&m.min_fill, "minFill")?,
             sats: amount(&m.offer.sats, "offer.sats")?,
             units: amount(&m.offer.asset_units, "offer.assetUnits")?,
-            expiry,
+            expiry: 0,
         };
         let coins = maker
             .wait_funded(
@@ -143,6 +141,14 @@ async fn run() -> Result<()> {
                 Duration::from_secs(120),
             )
             .await?;
+        let ttl = match &m.quote_ttl_secs {
+            Some(t) => amount(t, "quoteTtlSecs")?,
+            None => 3_600,
+        };
+        let spec = OfferSpec {
+            expiry: striker::ark::now_ms() / 1000 + ttl,
+            ..spec
+        };
         let offer = maker.offer(&info, spec.asset, 0, striker_key.public_key())?;
         offers.push(maker.rest(&client, &info, offer, &spec, &coins).await?);
     }
