@@ -3,8 +3,8 @@
 How a taker trades through Striker by signing the settlement itself (DESIGN.md §2 "direct
 fill"). This is Taker B's protocol: the TypeScript taker SDK implements the client, the Rust
 Striker the server, and the harness tests the two against each other. Taker A (Ark Labs'
-Intents client) uses Nostr RFQ instead and is not described here; both kinds of taker can settle
-in the same transaction.
+Intents client) uses their Nostr RFQ protocol instead (`crates/striker/src/rfq.rs`) and is not
+described here; both kinds of taker settle in the same transaction.
 
 Status: draft. The Rust Striker (`crates/striker`) serves it for exact-in orders selling sats;
 breaking changes are fine until it ships.
@@ -15,8 +15,9 @@ breaking changes are fine until it ships.
   checking it itself (§5). A malicious Striker can make a round fail, never make a taker lose
   funds beyond the terms it signed.
 - **Makers are protected by their covenants,** not by this API. Their quotes are public.
-- **One round, one transaction.** Striker collects orders for a short window, matches them against
-  the best quotes, and settles every taker and maker of the round in one Arkade transaction.
+- **One round, one transaction.** A round opens when the first order (or funded Intents deposit)
+  arrives and collects for `round.windowMs`; then Striker matches everything it holds against
+  the best quotes and settles every taker and maker of the round in one Arkade transaction.
 
 ## 1. Conventions
 
@@ -40,7 +41,7 @@ breaking changes are fine until it ships.
   "operator": { "pubkey": "…", "url": "http://localhost:7070" },
   "striker": { "pubkey": "…", "cosigner": "02…" },
   "fee": { "bps": 10, "sats": "500", "address": "tark1…" },
-  "round": { "windowMs": 250, "signTimeoutMs": 5000 },
+  "round": { "windowMs": 2000, "signTimeoutMs": 5000 },
   "markets": [{ "base": "btc", "quote": "<asset id>", "minOrder": "10000" }]
 }
 ```

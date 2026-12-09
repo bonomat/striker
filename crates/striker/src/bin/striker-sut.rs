@@ -33,6 +33,8 @@ use tokio::sync::mpsc;
 #[serde(rename_all = "camelCase")]
 struct LaunchConfig {
     ark_url: String,
+    /// Nostr relays for the Intents RFQ solver (Taker A).
+    relays: Vec<String>,
     striker: StrikerConfig,
     makers: Vec<MakerConfig>,
 }
@@ -157,7 +159,7 @@ async fn run() -> Result<()> {
             ark_url: cfg.ark_url.clone(),
             fee_sats: amount(&cfg.striker.fee_sats, "feeSats")?,
             fee_address: ArkAddress::decode(&cfg.striker.fee_address).context("feeAddress")?,
-            window: Duration::from_millis(250),
+            window: Duration::from_secs(2),
             sign_timeout: Duration::from_secs(5),
             min_order: 10_000,
         },
@@ -184,6 +186,8 @@ async fn run() -> Result<()> {
         let _ = axum::serve(listener, app).await;
     });
     tokio::spawn(striker.clone().run(replies_rx));
+    tokio::spawn(striker.clone().watch(Duration::from_millis(250)));
+    tokio::spawn(striker.clone().serve_rfq(cfg.relays.clone()));
 
     emit(
         "ready",

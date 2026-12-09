@@ -140,7 +140,7 @@ pub struct Allocation {
 }
 
 /// Quotes must outlive the round by this much (seconds): arkd checks them at submission.
-const EXPIRY_MARGIN_SECS: u64 = 60;
+pub const EXPIRY_MARGIN_SECS: u64 = 60;
 
 /// Matches orders in arrival order, each against the best-priced offer that can fill it whole
 /// within its limit. `None`: nothing fills it this round.
@@ -185,6 +185,72 @@ pub fn match_orders(
             })
         })
         .collect()
+}
+
+/// What an RFQ client names: the sats it pays (`from`) or the asset units it receives (`to`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RfqAmount {
+    From(u64),
+    To(u64),
+}
+
+/// An RFQ quote against one offer: the fill, and the sats the client must deposit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RfqPrice {
+    pub allocation: Allocation,
+    /// maker sats + fee + carrier (the dust the client's payout output carries).
+    pub from_amount: u64,
+}
+
+/// Prices an RFQ against the best offer that can fill it whole: for `to`, the fewest sats; for
+/// `from`, the most units. `offers` pairs an offer index with its liquidity net of reservations.
+/// The maker's quote must outlive `valid_until` by the settlement margin.
+pub fn price_rfq(
+    offers: &[(usize, Liquidity)],
+    amount: RfqAmount,
+    fee: u64,
+    carrier: u64,
+    valid_until: u64,
+) -> Option<RfqPrice> {
+    let costs = fee.checked_add(carrier)?;
+    let fills = offers.iter().filter_map(|&(o, l)| {
+        if l.expiry <= valid_until.saturating_add(EXPIRY_MARGIN_SECS)
+            || l.rate_num == 0
+            || l.rate_den == 0
+        {
+            return None;
+        }
+        let (units, maker_sats) = match amount {
+            RfqAmount::To(units) => {
+                // The maker's price rounded in its favour: received × den ≥ sold × num.
+                let num = u128::from(units) * u128::from(l.rate_num);
+                let den = u128::from(l.rate_den);
+                (units, u64::try_from(num.div_ceil(den)).ok()?)
+            }
+            RfqAmount::From(sats) => {
+                let maker_sats = sats.checked_sub(costs).filter(|s| *s > 0)?;
+                let units =
+                    u128::from(maker_sats) * u128::from(l.rate_den) / u128::from(l.rate_num);
+                (u64::try_from(units).ok()?, maker_sats)
+            }
+        };
+        let free = l.units.saturating_sub(l.floor);
+        if units == 0 || units < l.min_fill || units > free || maker_sats == 0 {
+            return None;
+        }
+        Some(RfqPrice {
+            allocation: Allocation {
+                offer: o,
+                maker_sats,
+                units,
+            },
+            from_amount: maker_sats.checked_add(costs)?,
+        })
+    });
+    match amount {
+        RfqAmount::To(_) => fills.min_by_key(|p| p.from_amount),
+        RfqAmount::From(_) => fills.max_by_key(|p| p.allocation.units),
+    }
 }
 
 #[cfg(test)]
@@ -255,5 +321,74 @@ mod tests {
         let mut o = offer(1, 100_000);
         o.expiry = 1_000;
         assert_eq!(match_orders(&[o], &[want(50_000)], 990), vec![None]);
+    }
+
+    #[test]
+    fn rfq_exact_out_pays_the_maker_rounded_up() {
+        // 50 USD at 1/100 000 sats per unit: 50 000 sats to the maker, plus fee and carrier.
+        let p = price_rfq(
+            &[(0, offer(1, 100_000))],
+            RfqAmount::To(50 * UNIT),
+            500,
+            330,
+            0,
+        )
+        .expect("priced");
+        assert_eq!(p.allocation.maker_sats, 50_000);
+        assert_eq!(p.from_amount, 50_830);
+        // One unit more costs a whole sat more: never short the maker.
+        let p = price_rfq(
+            &[(0, offer(1, 100_000))],
+            RfqAmount::To(50 * UNIT + 1),
+            500,
+            330,
+            0,
+        )
+        .expect("priced");
+        assert_eq!(p.allocation.maker_sats, 50_001);
+    }
+
+    #[test]
+    fn rfq_picks_the_cheaper_maker_and_skips_reserved_liquidity() {
+        let offers = [(0, offer(1, 100_000)), (1, offer(95, 10_000_000))];
+        let p = price_rfq(&offers, RfqAmount::To(10 * UNIT), 500, 330, 0).expect("priced");
+        assert_eq!(p.allocation.offer, 1);
+        assert_eq!(p.allocation.maker_sats, 9_500);
+        let p = price_rfq(&offers, RfqAmount::From(10_830), 500, 330, 0).expect("priced");
+        assert_eq!(p.allocation.offer, 1);
+        assert_eq!(p.allocation.maker_sats, 10_000);
+        // The cheap maker's liquidity is all reserved: the other one quotes.
+        let mut reserved = offers;
+        reserved[1].1.units = 0;
+        let p = price_rfq(&reserved, RfqAmount::To(10 * UNIT), 500, 330, 0).expect("priced");
+        assert_eq!(p.allocation.offer, 0);
+    }
+
+    #[test]
+    fn rfq_refuses_what_no_offer_can_fill() {
+        let mut o = offer(1, 100_000);
+        o.min_fill = 10 * UNIT;
+        assert_eq!(price_rfq(&[(0, o)], RfqAmount::To(UNIT), 500, 330, 0), None);
+        assert_eq!(
+            price_rfq(
+                &[(0, offer(1, 100_000))],
+                RfqAmount::To(2_000 * UNIT),
+                500,
+                330,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            price_rfq(&[(0, offer(1, 100_000))], RfqAmount::From(830), 500, 330, 0),
+            None
+        );
+        // The quote must outlive valid_until by the margin.
+        let mut o = offer(1, 100_000);
+        o.expiry = 1_050;
+        assert_eq!(
+            price_rfq(&[(0, o)], RfqAmount::To(UNIT), 500, 330, 1_000),
+            None
+        );
     }
 }

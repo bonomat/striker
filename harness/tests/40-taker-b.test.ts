@@ -17,9 +17,8 @@ import {
   issueAsset,
   waitFor,
 } from '../env.js';
-import { launch, type MakerSpec, RUST_SUT, type Sut } from '../sut.js';
+import { launch, type MakerSpec, type Sut } from '../sut.js';
 
-const TODO_A = 'needs the Nostr RFQ solver in the Rust Striker (Taker A)';
 const UNIT = 100_000_000n;
 /** Maker price, 100 000 USD/BTC: sats per asset base unit. */
 const PRICE = { num: 1n, den: 100_000n };
@@ -49,7 +48,7 @@ after(async () => {
 });
 
 async function sut(makers: MakerSpec[]) {
-  const s = await launch(env, usd, makers, { feeSats: 500n, feeAddress, sut: RUST_SUT });
+  const s = await launch(env, usd, makers, { feeSats: 500n, feeAddress });
   running.push(s);
   assert.ok(s.api, 'the SUT reports no Striker API (`ready.api`)');
   return { ...s, api: s.api };
@@ -94,7 +93,6 @@ test(
 
 test('Taker A and Taker B at once against one maker settle in one transaction', {
   timeout: 300_000,
-  todo: TODO_A,
 }, async () => {
   const s = await sut([maker()]);
   const want = 20n * UNIT;

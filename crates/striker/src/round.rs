@@ -1,7 +1,8 @@
 //! Rounds (docs/api.md §5): every `window`, match the open orders against the book, build one
 //! Arkade transaction settling all of them, ask each taker to sign it, and submit it to arkd.
 //! A taker that refuses, signs wrongly or misses the deadline is dropped and the round rebuilt
-//! without it.
+//! without it. Funded Intents deposits (Taker A, [`crate::rfq`]) ride in the same transaction;
+//! Striker signs those itself.
 
 use crate::ark;
 use crate::book::match_orders;
@@ -10,6 +11,9 @@ use crate::book::RestingOffer;
 use crate::book::SIDE;
 use crate::error::Context;
 use crate::order::ValidOrder;
+use crate::rfq::reserved_units;
+use crate::rfq::Swap;
+use crate::rfq::SwapState;
 use crate::wire;
 use crate::wire::ServerMessage;
 use crate::Result;
@@ -23,16 +27,21 @@ use ark_core::introspector::packet as introspector_packet;
 use ark_core::introspector::packet::IntrospectorEntry;
 use ark_core::introspector::prev_tx::set_prev_ark_tx;
 use ark_core::send::build_offchain_transactions;
+use ark_core::send::sign_ark_transaction;
+use ark_core::send::sign_checkpoint_transaction;
 use ark_core::send::SendReceiver;
 use ark_core::send::VtxoInput;
 use ark_core::server::Asset;
 use ark_core::server::Info;
 use ark_core::ArkAddress;
 use bitcoin::key::Keypair;
+use bitcoin::key::TweakedPublicKey;
 use bitcoin::psbt::Psbt;
 use bitcoin::Amount;
 use bitcoin::OutPoint;
+use bitcoin::Transaction;
 use bitcoin::Witness;
+use bitcoin::XOnlyPublicKey;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -43,10 +52,14 @@ use std::sync::MutexGuard;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// How often an idle engine looks for work.
+const IDLE_POLL: Duration = Duration::from_millis(100);
+
 pub struct Config {
     pub ark_url: String,
     pub fee_sats: u64,
     pub fee_address: ArkAddress,
+    /// How long a round collects after its first order or deposit arrives.
     pub window: Duration,
     pub sign_timeout: Duration,
     pub min_order: u64,
@@ -74,6 +87,8 @@ pub struct State {
     pub locked: HashSet<OutPoint>,
     /// The pending `sign` message per order, replayed on subscribe.
     pub pending_sign: HashMap<String, String>,
+    /// Intents RFQs by `rfq_id`.
+    pub swaps: HashMap<String, Swap>,
 }
 
 pub struct OrderEntry {
@@ -211,6 +226,12 @@ impl Striker {
     pub async fn run(self: Arc<Self>, mut replies: mpsc::UnboundedReceiver<Reply>) {
         let mut n = 0u64;
         loop {
+            // The window opens with the first order or funded deposit, so everyone who arrives
+            // within it settles in the same transaction.
+            while !self.has_work() {
+                tokio::time::sleep(IDLE_POLL).await;
+                self.expire();
+            }
             tokio::time::sleep(self.config.window).await;
             self.expire();
             // Rebuild without dropped takers until the round settles or nothing is left to fill.
@@ -238,27 +259,75 @@ impl Striker {
         }
     }
 
+    fn has_work(&self) -> bool {
+        let st = lock(&self.state);
+        !st.queue.is_empty() || st.swaps.values().any(|s| s.state == SwapState::Funded)
+    }
+
     /// Matches the open orders and builds the round's transaction; marks its orders in round.
     fn plan(&self, round_id: &str) -> Result<Option<Round>> {
         let mut st = lock(&self.state);
-        let open: Vec<String> = st.queue.clone();
-        if open.is_empty() {
-            return Ok(None);
+        let now_secs = ark::now_ms() / 1000;
+        // Funded deposits were priced and reserved at quote time; their maker's quote must still
+        // outlive the round.
+        let mut deposits = vec![];
+        let mut expired = vec![];
+        for s in st.swaps.values() {
+            let (SwapState::Funded, Some(coin)) = (s.state, &s.coin) else {
+                continue;
+            };
+            let live = st
+                .offers
+                .get(s.allocation.offer)
+                .is_some_and(|o| o.quote.expiry > now_secs + crate::book::EXPIRY_MARGIN_SECS);
+            if !live {
+                expired.push(s.rfq_id.clone());
+                continue;
+            }
+            deposits.push(DepositFill {
+                rfq_id: s.rfq_id.clone(),
+                deposit: s.deposit.clone(),
+                coin: coin.outpoint,
+                sats: coin.sats,
+                prev_tx: coin.prev_tx.clone(),
+                allocation: s.allocation,
+                carrier: s.carrier,
+            });
         }
-        let liquidity: Vec<_> = st.offers.iter().map(RestingOffer::liquidity).collect();
+        for id in expired {
+            if let Some(s) = st.swaps.get_mut(&id) {
+                s.set(SwapState::Failed, Some("maker quote expired".into()));
+            }
+        }
+
+        let open: Vec<String> = st.queue.clone();
+        // Taker B matches against what the RFQ reservations leave.
+        let reserved = reserved_units(
+            &st.offers,
+            st.swaps.values().map(|s| (s.state, s.allocation)),
+        );
+        let liquidity: Vec<_> = st
+            .offers
+            .iter()
+            .zip(&reserved)
+            .map(|(o, r)| {
+                let mut l = o.liquidity();
+                l.units = l.units.saturating_sub(*r);
+                l
+            })
+            .collect();
         let wants: Vec<_> = open
             .iter()
             .filter_map(|id| st.orders.get(id))
             .map(|e| e.order.want)
             .collect();
-        let now_secs = ark::now_ms() / 1000;
         let allocations = match_orders(&liquidity, &wants, now_secs);
         let fills: Vec<(ValidOrder, Allocation)> = open
             .iter()
             .zip(allocations)
             .filter_map(|(id, a)| Some((st.orders.get(id)?.order.clone(), a?)))
             .collect();
-        if fills.is_empty() {
+        if fills.is_empty() && deposits.is_empty() {
             return Ok(None);
         }
         let round = build_round(
@@ -266,14 +335,21 @@ impl Striker {
             &self.info,
             &st.offers,
             fills,
+            deposits,
             &self.config.fee_address,
+            &self.keypair,
         );
         let round = match round {
             Ok(r) => r,
             Err(e) => {
-                // Do not retry the same orders forever: end them.
+                // Do not retry the same orders and deposits forever: end them.
                 for id in open {
                     self.end_order(&mut st, &id, api_error(&id, "round_failed", e.0.clone()));
+                }
+                for s in st.swaps.values_mut() {
+                    if s.state == SwapState::Funded {
+                        s.set(SwapState::Failed, Some(format!("round failed: {}", e.0)));
+                    }
                 }
                 return Err(e);
             }
@@ -283,6 +359,11 @@ impl Striker {
                 e.in_round = true;
             }
             st.queue.retain(|q| q != &o.order.id);
+        }
+        for d in &round.deposits {
+            if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                s.set(SwapState::Filling, None);
+            }
         }
         Ok(Some(round))
     }
@@ -294,6 +375,10 @@ impl Striker {
         mut round: Round,
         replies: &mut mpsc::UnboundedReceiver<Reply>,
     ) -> Collected {
+        if round.orders.is_empty() {
+            // Only deposits: Striker signed them already.
+            return Collected::Signed(round);
+        }
         let deadline_ms = ark::now_ms() + self.config.sign_timeout.as_millis() as u64;
         {
             let mut st = lock(&self.state);
@@ -407,6 +492,11 @@ impl Striker {
         }
         back.append(&mut st.queue);
         st.queue = back;
+        for d in &round.deposits {
+            if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                s.set(SwapState::Funded, None);
+            }
+        }
     }
 
     /// Submits the fully signed round to arkd and updates the book.
@@ -417,10 +507,17 @@ impl Striker {
         match result {
             Ok(txid) => {
                 self.log(format!(
-                    "{}: settled {} order(s) in {txid}",
+                    "{}: settled {} order(s) and {} deposit(s) in {txid}",
                     round.id,
-                    round.orders.len()
+                    round.orders.len(),
+                    round.deposits.len()
                 ));
+                for d in &round.deposits {
+                    if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                        s.fill_txid = Some(txid.to_string());
+                        s.set(SwapState::Settled, None);
+                    }
+                }
                 let mut assets = HashSet::new();
                 for m in &round.makers {
                     if let Some(o) = st.offers.get_mut(m.offer) {
@@ -454,6 +551,14 @@ impl Striker {
             }
             Err(e) => {
                 self.log(format!("{}: arkd refused the settlement: {e}", round.id));
+                for d in &round.deposits {
+                    if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                        s.set(
+                            SwapState::Failed,
+                            Some(format!("settlement failed: {}", e.0)),
+                        );
+                    }
+                }
                 for o in &round.orders {
                     self.end_order(
                         &mut st,
@@ -480,7 +585,27 @@ pub struct Round {
     pub ark_tx: Psbt,
     pub checkpoints: Vec<Psbt>,
     pub orders: Vec<RoundOrder>,
+    pub deposits: Vec<RoundDeposit>,
     pub makers: Vec<MakerLeg>,
+}
+
+/// A funded Intents deposit to settle in a round, as priced at quote time.
+pub struct DepositFill {
+    pub rfq_id: String,
+    pub deposit: striker_contracts::deposit::Deposit,
+    pub coin: OutPoint,
+    pub sats: u64,
+    pub prev_tx: Option<Transaction>,
+    pub allocation: Allocation,
+    /// Sats on the client's payout output.
+    pub carrier: u64,
+}
+
+/// A deposit in the round: spent at input `vin`, the client paid at output `vin`.
+pub struct RoundDeposit {
+    pub rfq_id: String,
+    pub vin: usize,
+    pub allocation: Allocation,
 }
 
 pub struct RoundOrder {
@@ -550,17 +675,26 @@ fn add_asset(list: &mut Vec<Asset>, asset_id: AssetId, amount: u64) {
     }
 }
 
-/// Builds the round's transaction: maker offers first (change at the same index), then each
-/// order's coins; outputs are the makers' changes, each taker's payout and change, and Striker's
-/// fee as the transaction's change; then the asset and introspector packets and the anchor.
+/// Builds the round's transaction. Inputs: the maker offers, then the Intents deposits, then each
+/// order's coins. Outputs: each maker's change and each deposit's payout at its input's index
+/// (both covenants pair them so), then each order's payout and change, and Striker's fee as the
+/// transaction's change; then the asset and introspector packets and the anchor. Striker signs
+/// the deposits (it is their `taker`); arkd co-signs offers and deposits.
 pub fn build_round(
     id: &str,
     info: &Info,
     offers: &[RestingOffer],
     fills: Vec<(ValidOrder, Allocation)>,
+    deposits: Vec<DepositFill>,
     fee_address: &ArkAddress,
+    striker: &Keypair,
 ) -> Result<Round> {
-    let mut used: Vec<usize> = fills.iter().map(|(_, a)| a.offer).collect();
+    let allocations: Vec<Allocation> = fills
+        .iter()
+        .map(|(_, a)| *a)
+        .chain(deposits.iter().map(|d| d.allocation))
+        .collect();
+    let mut used: Vec<usize> = allocations.iter().map(|a| a.offer).collect();
     used.sort();
     used.dedup();
 
@@ -569,12 +703,10 @@ pub fn build_round(
     let mut makers = vec![];
     for (vin, &o) in used.iter().enumerate() {
         let offer = offers.get(o).context("allocation to an unknown offer")?;
-        let (paid, sold) = fills
+        let (paid, sold) = allocations
             .iter()
-            .filter(|(_, a)| a.offer == o)
-            .fold((0u64, 0u64), |(p, s), (_, a)| {
-                (p + a.maker_sats, s + a.units)
-            });
+            .filter(|a| a.offer == o)
+            .fold((0u64, 0u64), |(p, s), a| (p + a.maker_sats, s + a.units));
         let sats = offer.sats + paid;
         let units = offer.units.checked_sub(sold).context("offer oversold")?;
         inputs.push(offer.input()?);
@@ -590,6 +722,52 @@ pub fn build_round(
             vout: u32::try_from(vin).context("too many inputs")?,
             sats,
             units,
+        });
+    }
+
+    let server = info.signer_pk.x_only_public_key().0;
+    let mut round_deposits = vec![];
+    for d in &deposits {
+        let vin = inputs.len();
+        let (script, control) = d
+            .deposit
+            .instance
+            .leaf("fulfill")
+            .context("deposit fulfill leaf")?;
+        inputs.push(VtxoInput::new(
+            script,
+            None,
+            control,
+            d.deposit
+                .instance
+                .leaves
+                .iter()
+                .map(|(_, s)| s.clone())
+                .collect(),
+            d.deposit.instance.script_pubkey(),
+            Amount::from_sat(d.sats),
+            d.coin,
+            vec![],
+        ));
+        let receiver =
+            XOnlyPublicKey::from_slice(&d.deposit.terms.receiver).context("deposit receiver")?;
+        let asset = AssetId::from_str(&d.deposit.terms.asset).context("deposit asset")?;
+        receivers.push(SendReceiver {
+            address: ArkAddress::new(
+                info.network,
+                server,
+                TweakedPublicKey::dangerous_assume_tweaked(receiver),
+            ),
+            amount: Amount::from_sat(d.carrier),
+            assets: vec![Asset {
+                asset_id: asset,
+                amount: d.allocation.units,
+            }],
+        });
+        round_deposits.push(RoundDeposit {
+            rfq_id: d.rfq_id.clone(),
+            vin,
+            allocation: d.allocation,
         });
     }
 
@@ -706,6 +884,16 @@ pub fn build_round(
         set_prev_ark_tx(&mut built.ark_tx, m.vout as usize, &offer.prev_tx)
             .context("prev ark tx")?;
     }
+    for (d, rd) in deposits.iter().zip(&round_deposits) {
+        entries.push(IntrospectorEntry {
+            vin: u16::try_from(rd.vin).context("input index")?,
+            script: d.deposit.fulfill_script().clone(),
+            witness: Witness::new(),
+        });
+        if let Some(prev) = &d.prev_tx {
+            set_prev_ark_tx(&mut built.ark_tx, rd.vin, prev).context("prev ark tx")?;
+        }
+    }
     introspector_packet::add_packet_to_psbt(
         &mut built.ark_tx,
         &introspector_packet::Packet { entries },
@@ -719,11 +907,24 @@ pub fn build_round(
         }
     }
 
+    // Last: the signatures commit to every output, the packets included.
+    for d in &round_deposits {
+        sign_ark_transaction(ark::signer(striker), &mut built.ark_tx, d.vin)
+            .context("sign deposit")?;
+        let checkpoint = built
+            .checkpoint_txs
+            .get_mut(d.vin)
+            .context("deposit checkpoint")?;
+        sign_checkpoint_transaction(ark::signer(striker), checkpoint)
+            .context("sign deposit checkpoint")?;
+    }
+
     Ok(Round {
         id: id.into(),
         ark_tx: built.ark_tx,
         checkpoints: built.checkpoint_txs,
         orders,
+        deposits: round_deposits,
         makers,
     })
 }

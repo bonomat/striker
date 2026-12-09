@@ -100,7 +100,6 @@ test('Taker A alone: quote over Nostr, deposit, settled by arkd', { timeout: 300
 
 test('two Taker A at once against one maker settle in one transaction', {
   timeout: 300_000,
-  todo: 'the spike solver fills one deposit at a time; batching is a rewrite goal',
 }, async () => {
   const s = await sut([maker()]);
   const want = 20n * UNIT;
@@ -121,7 +120,7 @@ test('two Taker A at once against one maker settle in one transaction', {
 
 test(
   'two makers: Taker A is quoted the better price',
-  { timeout: 300_000, todo: 'the spike holds one maker book' },
+  { timeout: 300_000 },
   async () => {
     const cheap = { num: 95n, den: 10_000_000n }; // 95 000 USD/BTC: fewer sats per unit
     const s = await sut([maker(), maker({ rate: cheap })]);

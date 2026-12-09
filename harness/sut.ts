@@ -1,6 +1,7 @@
 // The system under test (SUT): Striker plus its makers, started as one process from the command in
-// STRIKER_SUT (a JSON array; default: the suite's choice, else the spike adapter, `spike/serve.ts`). This file is the launch
-// contract every implementation must meet, the spike today and the Rust Striker and maker later.
+// STRIKER_SUT (a JSON array; default: the Rust Striker, `crates/striker`, built by `npm run harness`).
+// This file is the launch contract every implementation must meet: the Rust Striker, and the
+// historical spike adapter (`spike/serve.ts`, Taker A only, no API) for comparison.
 //
 // The harness passes one JSON argument (`LaunchConfig`). The SUT reports one JSON event per stdout
 // line:
@@ -21,9 +22,8 @@ import { type Env, freshSecret, fund, hex, type issueAsset } from './env.js';
 import { jsonProcess } from './process.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const DEFAULT_SUT = [process.execPath, '--import', 'tsx', 'spike/serve.ts'];
 /** The Rust Striker (crates/striker), built by `npm run harness`. */
-export const RUST_SUT = ['./target/debug/striker-sut'];
+const DEFAULT_SUT = ['./target/debug/striker-sut'];
 
 export interface MakerConfig {
   secretHex: string;
@@ -56,7 +56,7 @@ export async function launch(
   env: Env,
   asset: Awaited<ReturnType<typeof issueAsset>>,
   makers: MakerSpec[],
-  opts: { feeSats?: bigint; feeAddress: string; label?: string; sut?: string[] },
+  opts: { feeSats?: bigint; feeAddress: string; label?: string },
 ) {
   const config: LaunchConfig = {
     arkUrl: env.arkUrl,
@@ -71,7 +71,7 @@ export async function launch(
       minFill: String(m.minFill ?? 1n),
     })),
   };
-  const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : (opts.sut ?? DEFAULT_SUT);
+  const command: string[] = process.env.STRIKER_SUT ? JSON.parse(process.env.STRIKER_SUT) : DEFAULT_SUT;
   const p = jsonProcess(command[0]!, [...command.slice(1), JSON.stringify(config)], {
     cwd: ROOT,
     label: opts.label ?? 'SUT',

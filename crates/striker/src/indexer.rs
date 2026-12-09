@@ -25,6 +25,8 @@ pub struct Coin {
     pub is_swept: bool,
     pub is_unrolled: bool,
     pub assets: Vec<Asset>,
+    /// When arkd created the coin (unix seconds; 0 if not reported).
+    pub created_at: u64,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +49,8 @@ struct RawVtxo {
     is_unrolled: bool,
     #[serde(default)]
     assets: Vec<RawAsset>,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -132,5 +136,10 @@ fn convert(v: RawVtxo) -> Result<Coin> {
         is_swept: v.is_swept,
         is_unrolled: v.is_unrolled,
         assets,
+        created_at: v
+            .created_at
+            .map(|t| t.parse().context("indexer createdAt"))
+            .transpose()?
+            .unwrap_or(0),
     })
 }

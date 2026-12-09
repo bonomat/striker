@@ -3,28 +3,28 @@
 Black-box tests for Striker. The harness starts the system under test (SUT) as a process and
 reaches it only through external interfaces: the launch contract ([sut.ts](./sut.ts)), Nostr RFQ,
 and arkd with its indexer. It imports no Striker code, only the shared contract definitions in
-[contracts/](../contracts), so the same suite runs against the spike and the Rust Striker
-([crates/striker](../crates/striker)). Each suite picks its default SUT: Taker A's suites the spike
-(the Rust Striker has no Nostr solver yet), Taker B's the Rust Striker; `STRIKER_SUT` overrides
-both.
+[contracts/](../contracts), so the same suite runs against any implementation. The default SUT is
+the Rust Striker ([crates/striker](../crates/striker)); `STRIKER_SUT` names another, e.g. the
+historical spike adapter (`spike/serve.ts`: Taker A only, one deposit at a time).
 
 ```sh
 npm run regtest -- start                  # Ark Labs' arkade-regtest, pinned; arkd ≥ v0.9.27
 (cd harness/actors/taker-a && npm ci)     # once: Taker A's own pinned dependencies
 npm run harness                           # builds the Rust SUT; starts strfry in Docker if no relay answers on :7777
 STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
+(cd harness/actors/taker-a && node gen-contracts.mjs)              # after bumping @arkade-os/swap: refresh their deposit contract
 ```
 
 ## Pieces
 
-| File                                     | What                                                                                                                                           |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| [env.ts](./env.ts)                       | The regtest world: arkd version check, relay, faucet, fresh keys, a bank that issues the test asset, indexer views.                            |
-| [sut.ts](./sut.ts)                       | The launch contract and `launch()`: config in, `wallets` → harness funds them → `ready` with the solver key and each maker's offer address.    |
-| [actors/taker-a.ts](./actors/taker-a.ts) | Taker A: Ark Labs' Intents client (`@arkade-os/swap`, own lockfile) on its defaults, so `asset-swap-directed-nonce-v2` with arkd as co-signer. |
-| [process.ts](./process.ts)               | Runs a child process that reports JSON events per line.                                                                                        |
-| [tx.ts](./tx.ts)                         | Hand-built Arkade transactions (asset packet, covenant witnesses), submitted straight to arkd; `refusedByCovenant`.                            |
-| [tests/](./tests)                        | Scenarios.                                                                                                                                     |
+| File                                     | What                                                                                                                                                                                                                           |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [env.ts](./env.ts)                       | The regtest world: arkd version check, relay, faucet, fresh keys, a bank that issues the test asset, indexer views.                                                                                                            |
+| [sut.ts](./sut.ts)                       | The launch contract and `launch()`: config in, `wallets` → harness funds them → `ready` with the solver key and each maker's offer address.                                                                                    |
+| [actors/taker-a.ts](./actors/taker-a.ts) | Taker A: Ark Labs' Intents client (`@arkade-os/swap`, own lockfile) on its defaults, so `asset-swap-directed-nonce-v2` with arkd as co-signer. `gen-contracts.mjs` copies their deposit contract and vector into `contracts/`. |
+| [process.ts](./process.ts)               | Runs a child process that reports JSON events per line.                                                                                                                                                                        |
+| [tx.ts](./tx.ts)                         | Hand-built Arkade transactions (asset packet, covenant witnesses), submitted straight to arkd; `refusedByCovenant`.                                                                                                            |
+| [tests/](./tests)                        | Scenarios.                                                                                                                                                                                                                     |
 
 ## Rules
 
@@ -41,8 +41,8 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | **10 Taker A**                                                                                              |                                             |
 | Taker A alone: quote over Nostr, deposit, settled by arkd                                                   | passes                                      |
-| Two Taker A at once against one maker settle in one transaction                                             | todo: the spike fills one deposit at a time |
-| Two makers: Taker A is quoted the better price                                                              | todo: the spike holds one maker book        |
+| Two Taker A at once against one maker settle in one transaction                                             | passes                                      |
+| Two makers: Taker A is quoted the better price                                                              | passes                                      |
 | **20 Attacks** (a malicious taker holding a genuine maker quote; each refused by arkd on the maker's input) |                                             |
 | The maker's `offerAddress` is `contracts/offer.ark` for its key, epoch and asset                            | passes                                      |
 | Control: an honest fill built by the harness settles                                                        | passes                                      |
@@ -57,14 +57,14 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An onchain output; another cosigner; an extra cosigner; before the window                                   | refused: each at its own check              |
 | A renewal proof Striker did not sign                                                                        | refused: no signature                       |
 | An offchain spend through the renew leaf                                                                    | refused: no intent message                  |
-| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md; Rust Striker)                   |                                             |
+| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                 |                                             |
 | Taker B alone: order, the SDK checks and signs, arkd settles                                                | passes                                      |
-| Taker A and Taker B at once against one maker, in one transaction                                           | todo: no Nostr solver in the Rust Striker   |
+| Taker A and Taker B at once against one maker, in one transaction                                           | passes                                      |
 | Two makers: Taker B fills at the better price                                                               | passes                                      |
 | A taker that never signs is dropped; the round settles without it                                           | passes                                      |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
-Next: the Nostr RFQ solver in the Rust Striker, so Taker A and Taker B settle in one transaction
-and the Taker A suites move off the spike. The SDK's refusals of a malicious Striker are tested
-offline (`sdk/ts/test/check.test.ts`); end to end once the Rust Striker has a test flag for them.
+Next: the SDK's refusals of a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`);
+end to end once the Rust Striker has a test flag for them. Unhappy Taker A paths (a deposit below
+the quote or after `valid_until`, a lapsed quote) are handled by the solver but not yet scenarios.
