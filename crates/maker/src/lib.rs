@@ -5,10 +5,12 @@
 //! - [`wallet`]: the maker's wallet, its offer covenant, funding the offer and signing quotes.
 //! - [`service`]: the standalone maker (`striker-maker`): rests offers with Striker over its API
 //!   ([`api`]) and keeps their quotes fresh, as configured ([`config`]).
+//! - [`store`]: its SQLite store, so a restarted maker resumes its offers.
 
 pub mod api;
 pub mod config;
 pub mod service;
+pub mod store;
 pub mod wallet;
 
 use striker_contracts::offer::Side;

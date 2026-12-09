@@ -7,6 +7,7 @@ use bitcoin::secp256k1::Secp256k1;
 use bitcoin::secp256k1::SecretKey;
 use serde::Deserialize;
 use std::path::Path;
+use std::path::PathBuf;
 use std::str::FromStr;
 use striker_common::error::Context;
 use striker_common::wire::parse_amount;
@@ -28,6 +29,8 @@ pub struct File {
     pub striker_url: String,
     /// The maker key, 32 bytes hex.
     pub secret_hex: String,
+    /// The SQLite store; created if missing. A relative path is relative to the config file.
+    pub db: PathBuf,
     pub quote_ttl_secs: Option<u64>,
     pub poll_secs: Option<u64>,
     pub offers: Vec<OfferFile>,
@@ -52,6 +55,7 @@ pub struct Config {
     pub ark_url: String,
     pub striker_url: String,
     pub keypair: Keypair,
+    pub db: PathBuf,
     pub quote_ttl_secs: u64,
     pub poll_secs: u64,
     pub offers: Vec<OfferConfig>,
@@ -80,7 +84,13 @@ fn amount(s: &str, what: &str) -> Result<u64> {
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).context(format!("read {}", path.display()))?;
-        Self::parse(&text)
+        let mut c = Self::parse(&text)?;
+        if c.db.is_relative() {
+            if let Some(dir) = path.parent() {
+                c.db = dir.join(&c.db);
+            }
+        }
+        Ok(c)
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -121,6 +131,7 @@ impl Config {
             ark_url: f.ark_url,
             striker_url: f.striker_url,
             keypair: Keypair::from_secret_key(&Secp256k1::new(), &sk),
+            db: f.db,
             quote_ttl_secs,
             poll_secs: f.poll_secs.unwrap_or(POLL_SECS).max(1),
             offers,
@@ -137,7 +148,7 @@ mod tests {
 
     fn config(extra: &str) -> String {
         format!(
-            r#"{{"arkUrl":"http://a","strikerUrl":"http://s","secretHex":"{}",{extra}
+            r#"{{"arkUrl":"http://a","strikerUrl":"http://s","secretHex":"{}","db":"m.sqlite",{extra}
             "offers":[{{"assetId":"{ASSET}","rate":{{"num":"1","den":"100000"}},
             "minFill":"1","sats":"100000","units":"5"}}]}}"#,
             "01".repeat(32)

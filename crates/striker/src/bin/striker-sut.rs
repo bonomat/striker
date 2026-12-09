@@ -209,6 +209,7 @@ impl MakerProcess {
             "arkUrl": ark_url,
             "strikerUrl": api,
             "secretHex": m.secret_hex,
+            "db": format!("maker-{i}.sqlite"),
             "quoteTtlSecs": 3_600,
             "offers": [{
                 "assetId": m.asset_id,

@@ -19,6 +19,7 @@ One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
   "arkUrl": "http://localhost:7070",
   "strikerUrl": "http://127.0.0.1:8080",
   "secretHex": "<32-byte secret key, hex>",
+  "db": "maker.sqlite",
   "quoteTtlSecs": 600,
   "pollSecs": 5,
   "offers": [
@@ -38,6 +39,7 @@ One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
 | `arkUrl`       | arkd's gRPC URL; must be the operator Striker works with.                                           |
 | `strikerUrl`   | Striker's API base URL. Plain `http://`: TLS terminates in a proxy (nginx) in front of either side. |
 | `secretHex`    | The maker key. Its wallet address is printed at start (`wallet` event); fund it there.              |
+| `db`           | The SQLite store, created if missing; relative to the config file's directory.                      |
 | `quoteTtlSecs` | Lifetime of each signed quote (default 600, at least 180). Re-signed at half its life.              |
 | `pollSecs`     | How often quotes, Striker's book and this file are checked (default 5).                             |
 | `offers[]`     | One per asset (`assetId`).                                                                          |
@@ -51,9 +53,11 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
 
 1. Connects to arkd and Striker (`GET /v1/info`: network, operator, Striker's `cosigner` key, which
    every offer pins for renewal).
-2. For each offer: if the covenant already holds a coin it resumes it; otherwise it waits until the
-   wallet holds `sats` and `units`, then moves them into the covenant. It signs a `sellUsd` quote and
-   submits it.
+2. For each offer: it looks up the offer in its store (epoch, Striker key) and, if the covenant
+   holds a coin, resumes it; otherwise it waits until the wallet holds `sats` and `units`, then
+   moves them into the covenant (an offer whose coin is gone is rested anew at the next epoch). It
+   reuses the stored quote if it still has the configured price and more than half its lifetime,
+   else signs a new `sellUsd` quote, and submits it.
 3. Every `pollSecs`: re-reads the config file; re-signs a quote that is past half its lifetime or
    whose `rate`/`minFill` changed (always with a later expiry, which Striker requires), and
    re-submits an offer that Striker's book no longer shows (e.g. after Striker restarted).
@@ -61,6 +65,26 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
 
 A re-priced quote does not revoke the old one: anyone holding it can fill against it until it
 expires, so keep `quoteTtlSecs` short.
+
+## Store
+
+SQLite through sqlx, schema in [migrations/](./migrations), applied at start:
+
+- `maker`: the maker's public key. The store refuses to open under another key; the secret stays in
+  the config.
+- `offers`: per asset, the epoch, the Striker key and renew window the address commits to, the
+  address, the liquidity rested, and whether the funding is still `funding` or `resting` (recorded
+  before the funding transaction goes out, so a maker stopped halfway finds the coin on restart).
+- `quotes`: every quote signed and whether Striker accepted it. A new quote always expires later
+  than the last one stored, which Striker requires, also across restarts.
+
+Queries are checked at compile time against the offline data in [.sqlx/](./.sqlx), committed, so
+`cargo clippy` and `cargo test` need no database. After changing a query or a migration,
+regenerate it (needs the `sqlite3` CLI) and commit the result:
+
+```sh
+./scripts/sqlx-prepare.sh
+```
 
 ## Events
 
@@ -80,4 +104,4 @@ SIGTERM or Ctrl-C stops it.
 
 - **Coin renewal** (VTXO expiry) is Striker's, through the offer's renew leaf (DESIGN.md §8); the
   Rust Striker does not renew offers yet.
-- Withdrawing, topping up or re-sizing an offer, and epoch bumps.
+- Withdrawing, topping up or re-sizing an offer, and epoch bumps on demand.

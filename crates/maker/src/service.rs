@@ -1,15 +1,20 @@
 //! The standalone maker: rests each configured offer with Striker and keeps it alive.
 //!
-//! For each offer (one per asset) it finds or funds the offer covenant, signs a quote and submits
-//! it (`POST /v1/offers`). Then, every `pollSecs`, it re-signs a quote that is past half its
-//! lifetime or whose price changed in the config file, and re-submits an offer Striker's book no
-//! longer shows (e.g. after Striker restarted). Progress goes to stdout as JSON lines ([`emit`]).
+//! For each offer (one per asset) it resumes the offer from its store ([`crate::store`]) or funds
+//! the offer covenant, signs a quote (or reuses the stored one) and submits it (`POST /v1/offers`).
+//! Then, every `pollSecs`, it re-signs a quote that is past half its lifetime or whose price
+//! changed in the config file, and re-submits an offer Striker's book no longer shows (e.g. after
+//! Striker restarted). Progress goes to stdout as JSON lines ([`emit`]).
 
 use crate::api;
 use crate::api::Response;
 use crate::config::Config;
 use crate::config::OfferConfig;
 use crate::config::Price;
+use crate::store::OfferRow;
+use crate::store::OfferState;
+use crate::store::QuoteRow;
+use crate::store::Store;
 use crate::wallet::Liquidity;
 use crate::wallet::Maker;
 use crate::SIDE;
@@ -17,6 +22,7 @@ use ark_core::asset::AssetId;
 use ark_core::server::Info;
 use bitcoin::secp256k1::schnorr;
 use bitcoin::secp256k1::PublicKey;
+use bitcoin::OutPoint;
 use serde_json::json;
 use serde_json::Value;
 use std::io::Write;
@@ -77,6 +83,14 @@ impl Live {
         }
     }
 
+    fn row(&self) -> QuoteRow {
+        QuoteRow {
+            quote: self.quote,
+            message: self.message.clone(),
+            signature: self.signature,
+        }
+    }
+
     fn submission(&self) -> wire::OfferSubmission {
         let t = &self.offer.quote_terms;
         wire::OfferSubmission {
@@ -113,6 +127,7 @@ pub struct Service {
     striker: api::Striker,
     /// Striker's tree-signer key, which every offer pins for renewal.
     cosigner: PublicKey,
+    store: Store,
     live: Vec<Live>,
 }
 
@@ -136,7 +151,10 @@ impl Service {
         let cosigner =
             PublicKey::from_str(&sinfo.striker.cosigner).context("Striker cosigner key")?;
         let maker = Maker::new(config.keypair, &info)?;
+        let store = Store::open(&config.db).await?;
+        store.claim(&maker.keypair.x_only_public_key().0).await?;
         Ok(Self {
+            store,
             config_path,
             config,
             maker,
@@ -184,60 +202,143 @@ impl Service {
         }
     }
 
-    /// Finds the offer's coin, or funds the offer from the wallet; then signs a quote.
-    /// `true`: the offer was already resting.
+    /// Resumes the offer from the store, or funds it from the wallet; then makes sure it has a
+    /// live quote at the configured price. `true`: the offer was already resting.
     async fn rest(&mut self, o: &OfferConfig) -> Result<(Live, bool)> {
-        let epoch = 0;
-        let offer = self
+        let asset = o.asset.to_string();
+        let cosigner = self.cosigner.to_string();
+        let row = self.store.offer(&asset).await?;
+        let mut epoch = match &row {
+            Some(r) if r.striker != cosigner => {
+                return Err(Error(format!(
+                    "offer {asset} pins Striker key {}, but this Striker is {cosigner}",
+                    r.striker
+                )));
+            }
+            Some(r) => r.epoch,
+            None => 0,
+        };
+        let mut offer = self
             .maker
             .offer(&self.info, o.asset, epoch, self.cosigner)?;
-        let resumed = self.has_coin(&offer).await?;
-        if !resumed {
-            let coins = loop {
-                match self
-                    .maker
-                    .wait_funded(&self.indexer, o.sats, o.asset, o.units, FUNDING_LOG_EVERY)
-                    .await
-                {
-                    Ok(coins) => break coins,
-                    Err(e) => log(format!(
-                        "waiting for funds at {}: {e}",
-                        self.maker.address().encode()
-                    )),
-                }
-            };
-            let coin = self
+        let mut coin = self.find_coin(&offer).await?;
+        if coin.is_none() && row.as_ref().is_some_and(|r| r.state == OfferState::Resting) {
+            // Filled out or withdrawn: rest anew under the next epoch.
+            epoch += 1;
+            log(format!(
+                "offer {asset} holds no coin: resting it anew at epoch {epoch}"
+            ));
+            offer = self
                 .maker
-                .fund(
-                    &self.client,
-                    &self.info,
-                    &offer,
-                    Liquidity {
-                        asset: o.asset,
-                        sats: o.sats,
-                        units: o.units,
-                    },
-                    &coins,
-                )
-                .await?;
-            log(format!("offer {} funded at {coin}", o.asset));
+                .offer(&self.info, o.asset, epoch, self.cosigner)?;
+            coin = self.find_coin(&offer).await?;
         }
-        let live = self.sign(o.asset, offer, o.price, 0)?;
+        let mut stored = OfferRow {
+            asset: asset.clone(),
+            epoch,
+            striker: cosigner,
+            renew_window: offer.renew_terms.renew_window,
+            address: offer.instance.address().encode(),
+            sats: o.sats,
+            units: o.units,
+            state: OfferState::Funding,
+            coin: None,
+        };
+        let resumed = coin.is_some();
+        let coin = match coin {
+            Some(c) => c,
+            None => {
+                // Recorded before the funding goes out: a maker that stops halfway finds the coin
+                // at the same address when it starts again.
+                self.store.put_offer(&stored).await?;
+                self.fund(o, &offer).await?
+            }
+        };
+        stored.state = OfferState::Resting;
+        stored.coin = Some(coin.to_string());
+        self.store.put_offer(&stored).await?;
+
+        let reusable = self.store.latest_quote(&asset, epoch).await?.filter(|q| {
+            let p = Price {
+                rate_num: q.quote.rate_num,
+                rate_den: q.quote.rate_den,
+                min_fill: q.quote.min_fill,
+            };
+            p == o.price && !self.due(q.quote.expiry)
+        });
+        let live = match reusable {
+            Some(q) => {
+                log(format!(
+                    "offer {asset}: reusing the stored quote until {}",
+                    q.quote.expiry
+                ));
+                Live {
+                    asset: o.asset,
+                    offer,
+                    quote: q.quote,
+                    message: q.message,
+                    signature: q.signature,
+                }
+            }
+            None => self.sign(o.asset, offer, o.price).await?,
+        };
         Ok((live, resumed))
     }
 
-    async fn has_coin(&self, offer: &Offer) -> Result<bool> {
+    async fn fund(&self, o: &OfferConfig, offer: &Offer) -> Result<OutPoint> {
+        let coins = loop {
+            match self
+                .maker
+                .wait_funded(&self.indexer, o.sats, o.asset, o.units, FUNDING_LOG_EVERY)
+                .await
+            {
+                Ok(coins) => break coins,
+                Err(e) => log(format!(
+                    "waiting for funds at {}: {e}",
+                    self.maker.address().encode()
+                )),
+            }
+        };
+        let coin = self
+            .maker
+            .fund(
+                &self.client,
+                &self.info,
+                offer,
+                Liquidity {
+                    asset: o.asset,
+                    sats: o.sats,
+                    units: o.units,
+                },
+                &coins,
+            )
+            .await?;
+        log(format!("offer {} funded at {coin}", o.asset));
+        Ok(coin)
+    }
+
+    /// The offer's coin on the indexer, if it holds one.
+    async fn find_coin(&self, offer: &Offer) -> Result<Option<OutPoint>> {
         let script = offer.instance.script_pubkey();
         Ok(self
             .indexer
             .vtxos(Query::Addresses(&[offer.instance.address()]))
             .await?
             .iter()
-            .any(|c| c.script == script && !c.is_spent && !c.is_swept))
+            .filter(|c| c.script == script && !c.is_spent && !c.is_swept)
+            .max_by_key(|c| c.amount)
+            .map(|c| c.outpoint))
     }
 
-    /// A fresh quote at `price`, expiring later than `previous` (Striker keeps only later quotes).
-    fn sign(&self, asset: AssetId, offer: Offer, price: Price, previous: u64) -> Result<Live> {
+    /// Whether a quote expiring at `expiry` is due for renewal (past half its lifetime).
+    fn due(&self, expiry: u64) -> bool {
+        expiry <= now_secs() + self.config.quote_ttl_secs / 2
+    }
+
+    /// Signs and stores a fresh quote at `price`, expiring later than any quote signed before for
+    /// this asset: Striker accepts only a later quote than the one it holds.
+    async fn sign(&self, asset: AssetId, offer: Offer, price: Price) -> Result<Live> {
+        let previous = self.store.last_expiry(&asset.to_string()).await?;
         let quote = Quote {
             side: SIDE,
             rate_num: price.rate_num,
@@ -247,18 +348,27 @@ impl Service {
             expiry: (now_secs() + self.config.quote_ttl_secs).max(previous + 1),
         };
         let (message, signature) = self.maker.sign(&offer, &quote)?;
-        Ok(Live {
+        let live = Live {
             asset,
             offer,
             quote,
             message,
             signature,
-        })
+        };
+        self.store
+            .add_quote(
+                &asset.to_string(),
+                live.offer.quote_terms.epoch,
+                &live.row(),
+            )
+            .await?;
+        Ok(live)
     }
 
     async fn submit(&self, live: &Live) -> Result<()> {
         match self.striker.submit(&live.submission()).await? {
             Response::Ok(b) => {
+                self.store.accepted(&live.row()).await?;
                 log(format!(
                     "offer {} resting with Striker at {}:{}, quote until {}",
                     live.asset, b.coin.txid, b.coin.vout, live.quote.expiry
@@ -283,9 +393,8 @@ impl Service {
             let asset = live.asset;
             let configured = self.config.offers.iter().find(|o| o.asset == asset);
             let price = configured.map(|o| o.price).unwrap_or(live.price());
-            let due = live.quote.expiry <= now_secs() + self.config.quote_ttl_secs / 2;
-            if due || price != live.price() {
-                let next = self.sign(asset, live.offer.clone(), price, live.quote.expiry)?;
+            if self.due(live.quote.expiry) || price != live.price() {
+                let next = self.sign(asset, live.offer.clone(), price).await?;
                 self.submit(&next).await?;
                 emit(
                     "quote",

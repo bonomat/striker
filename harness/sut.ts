@@ -1,5 +1,6 @@
 // The system under test (SUT): Striker plus its makers, started as one process from the command in
-// STRIKER_SUT (a JSON array; default: the Rust Striker, `crates/striker`, built by `npm run harness`).
+// STRIKER_SUT (a JSON array; default: the Rust Striker, `crates/striker`, built by `npm run harness`,
+// which runs each maker as a `striker-maker` child process resting its offer through the API).
 // This file is the launch contract every implementation must meet: the Rust Striker, and the
 // historical spike adapter (`spike/serve.ts`, Taker A only, no API) for comparison.
 //
@@ -56,13 +57,17 @@ export async function launch(
   env: Env,
   asset: Awaited<ReturnType<typeof issueAsset>>,
   makers: MakerSpec[],
-  opts: { feeSats?: bigint; feeAddress: string; label?: string },
+  opts: { feeSats?: bigint; feeAddress: string; label?: string; strikerSecretHex?: string },
 ) {
   const config: LaunchConfig = {
     arkUrl: env.arkUrl,
     esploraUrl: env.esploraUrl,
     relays: env.relays,
-    striker: { secretHex: hex(freshSecret()), feeSats: String(opts.feeSats ?? 500n), feeAddress: opts.feeAddress },
+    striker: {
+      secretHex: opts.strikerSecretHex ?? hex(freshSecret()),
+      feeSats: String(opts.feeSats ?? 500n),
+      feeAddress: opts.feeAddress,
+    },
     makers: makers.map(m => ({
       secretHex: hex(freshSecret()),
       assetId: asset.assetId,

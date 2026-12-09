@@ -17,6 +17,8 @@ hyper = { version = "=1.13.1", default-features = false, features = ["client", "
 hyper-util = { version = "=0.1.21", default-features = false, features = ["tokio"] }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+# The maker's SQLite store (see crates/maker/README.md); queries checked offline against .sqlx/.
+sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
 striker-common = { path = "../common" }
 striker-contracts = { path = "../contracts" }
 tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
