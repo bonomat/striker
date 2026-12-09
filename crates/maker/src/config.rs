@@ -32,6 +32,9 @@ pub struct File {
     /// The SQLite store; created if missing. A relative path is relative to the config file.
     pub db: PathBuf,
     pub quote_ttl_secs: Option<u64>,
+    /// Re-sign quotes at half their lifetime (default true). False: a quote stands until it
+    /// expires and the offer then leaves Striker's book; a price change still re-signs.
+    pub refresh_quotes: Option<bool>,
     pub poll_secs: Option<u64>,
     pub offers: Vec<OfferFile>,
 }
@@ -57,6 +60,7 @@ pub struct Config {
     pub keypair: Keypair,
     pub db: PathBuf,
     pub quote_ttl_secs: u64,
+    pub refresh_quotes: bool,
     pub poll_secs: u64,
     pub offers: Vec<OfferConfig>,
 }
@@ -97,10 +101,13 @@ impl Config {
         let f: File = serde_json::from_str(text).context("maker config")?;
         let sk = SecretKey::from_str(&f.secret_hex).context("secretHex")?;
         let quote_ttl_secs = f.quote_ttl_secs.unwrap_or(QUOTE_TTL_SECS);
+        let refresh_quotes = f.refresh_quotes.unwrap_or(true);
         // Striker matches only quotes that outlive the round by a minute; renewing at half the TTL
-        // needs at least that much left.
-        if quote_ttl_secs < 180 {
-            return Err(Error::msg("quoteTtlSecs must be at least 180"));
+        // needs at least that much left. A quote that is never renewed still has to outlive an
+        // RFQ's validity (30 s) plus that minute to be quoted at all.
+        let min_ttl = if refresh_quotes { 180 } else { 120 };
+        if quote_ttl_secs < min_ttl {
+            return Err(Error(format!("quoteTtlSecs must be at least {min_ttl}")));
         }
         let mut offers: Vec<OfferConfig> = vec![];
         for (i, o) in f.offers.iter().enumerate() {
@@ -133,6 +140,7 @@ impl Config {
             keypair: Keypair::from_secret_key(&Secp256k1::new(), &sk),
             db: f.db,
             quote_ttl_secs,
+            refresh_quotes,
             poll_secs: f.poll_secs.unwrap_or(POLL_SECS).max(1),
             offers,
         })

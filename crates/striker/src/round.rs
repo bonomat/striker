@@ -1,8 +1,10 @@
 //! Rounds (docs/api.md §5): every `window`, match the open orders against the book, build one
 //! Arkade transaction settling all of them, ask each taker to sign it, and submit it to arkd.
 //! A taker that refuses, signs wrongly or misses the deadline is dropped and the round rebuilt
-//! without it. Funded Intents deposits (Taker A, [`crate::rfq`]) ride in the same transaction;
-//! Striker signs those itself.
+//! without it. So is anyone whose coin was spent elsewhere (a double spend): before each build,
+//! and when arkd refuses a round, Striker asks the indexer which coins are gone and drops their
+//! orders, deposits and offers. Funded Intents deposits (Taker A, [`crate::rfq`]) ride in the same
+//! transaction; Striker signs those itself.
 
 use crate::ark;
 use crate::book::match_orders;
@@ -10,6 +12,7 @@ use crate::book::Allocation;
 use crate::book::RestingOffer;
 use crate::book::SIDE;
 use crate::error::Context;
+use crate::indexer::Query;
 use crate::order::ValidOrder;
 use crate::rfq::reserved_units;
 use crate::rfq::Swap;
@@ -40,6 +43,7 @@ use bitcoin::psbt::Psbt;
 use bitcoin::Amount;
 use bitcoin::OutPoint;
 use bitcoin::Transaction;
+use bitcoin::Txid;
 use bitcoin::Witness;
 use bitcoin::XOnlyPublicKey;
 use std::collections::BTreeMap;
@@ -246,10 +250,12 @@ impl Striker {
             }
             tokio::time::sleep(self.config.window).await;
             self.expire();
-            // Rebuild without dropped takers until the round settles or nothing is left to fill.
+            // Rebuild without dropped participants until the round settles or nothing is left to
+            // fill. Every rebuild drops at least one, so this ends.
             loop {
                 n += 1;
                 let round_id = format!("r{n}");
+                self.drop_spent(None).await;
                 let round = match self.plan(&round_id) {
                     Ok(Some(r)) => r,
                     Ok(None) => break,
@@ -259,10 +265,21 @@ impl Striker {
                     }
                 };
                 match self.collect(round, &mut replies).await {
-                    Collected::Signed(round) => {
-                        self.settle(round).await;
-                        break;
-                    }
+                    Collected::Signed(round) => match self.settle(&round).await {
+                        Ok(()) => break,
+                        Err(e) => {
+                            self.log(format!("{round_id}: arkd refused the settlement: {e}"));
+                            // A coin spent elsewhere since the round was planned: drop whoever
+                            // brought it and rebuild without them. Anything else fails the round.
+                            let txid = round.ark_tx.unsigned_tx.compute_txid();
+                            if self.drop_spent(Some(txid)).await > 0 {
+                                self.rebuild(&round, &[]);
+                                continue;
+                            }
+                            self.fail(&round, &e);
+                            break;
+                        }
+                    },
                     Collected::Dropped { round, dropped } => {
                         self.rebuild(&round, &dropped);
                     }
@@ -515,80 +532,184 @@ impl Striker {
         back.append(&mut st.queue);
         st.queue = back;
         for d in &round.deposits {
-            if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+            // Not one that failed meanwhile (its coin was spent elsewhere).
+            if let Some(s) = st
+                .swaps
+                .get_mut(&d.rfq_id)
+                .filter(|s| s.state == SwapState::Filling)
+            {
                 s.set(SwapState::Funded, None);
             }
         }
     }
 
-    /// Submits the fully signed round to arkd and updates the book.
-    async fn settle(&self, round: Round) {
-        let prev_tx = round.ark_tx.unsigned_tx.clone();
-        let result = ark::submit_and_finalize(&self.client, round.ark_tx, round.checkpoints).await;
-        let mut st = lock(&self.state);
-        match result {
-            Ok(txid) => {
-                self.log(format!(
-                    "{}: settled {} order(s) and {} deposit(s) in {txid}",
-                    round.id,
-                    round.orders.len(),
-                    round.deposits.len()
-                ));
-                for d in &round.deposits {
-                    if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
-                        s.fill_txid = Some(txid.to_string());
-                        s.set(SwapState::Settled, None);
-                    }
-                }
-                let mut assets = HashSet::new();
-                for m in &round.makers {
-                    if let Some(o) = st.offers.get_mut(m.offer) {
-                        o.coin = OutPoint::new(txid, m.vout);
-                        o.sats = m.sats;
-                        o.units = m.units;
-                        o.prev_tx = prev_tx.clone();
-                        assets.insert(o.asset);
-                    }
-                }
-                for o in &round.orders {
-                    self.end_order(
-                        &mut st,
-                        &o.order.id,
-                        ServerMessage::Settled {
-                            order_id: o.order.id.clone(),
-                            ark_txid: txid.to_string(),
-                        },
-                    );
-                }
-                for a in assets {
-                    let offers = st
-                        .offers
-                        .iter()
-                        .filter(|o| o.asset == a)
-                        .map(RestingOffer::wire)
-                        .collect();
-                    self.hub
-                        .publish(&book_topic(&a), &ServerMessage::Book { offers });
-                }
-            }
+    /// Drops every participant whose coin arkd's indexer reports spent (or swept, or unrolled)
+    /// by anything but `ours`, the round just submitted: orders end with `coin_spent`, deposits
+    /// fail, offers leave the book (and the quotes reserved on them fail). Returns how many were
+    /// dropped. An indexer error drops nobody.
+    async fn drop_spent(&self, ours: Option<Txid>) -> usize {
+        let outpoints: Vec<OutPoint> = {
+            let st = lock(&self.state);
+            st.orders
+                .values()
+                .flat_map(|e| e.order.outpoints())
+                .chain(
+                    st.swaps
+                        .values()
+                        .filter(|s| matches!(s.state, SwapState::Funded | SwapState::Filling))
+                        .filter_map(|s| s.coin.as_ref().map(|c| c.outpoint)),
+                )
+                .chain(st.offers.iter().map(|o| o.coin))
+                .collect()
+        };
+        if outpoints.is_empty() {
+            return 0;
+        }
+        let coins = match self.indexer.vtxos(Query::Outpoints(&outpoints)).await {
+            Ok(c) => c,
             Err(e) => {
-                self.log(format!("{}: arkd refused the settlement: {e}", round.id));
-                for d in &round.deposits {
-                    if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                self.log(format!("checking coins: {e}"));
+                return 0;
+            }
+        };
+        let gone: HashSet<OutPoint> = coins
+            .iter()
+            .filter(|c| c.is_spent || c.is_swept || c.is_unrolled)
+            .filter(|c| ours.is_none() || c.ark_txid != ours)
+            .map(|c| c.outpoint)
+            .collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let mut st = lock(&self.state);
+        let mut dropped = 0;
+        let orders: Vec<String> = st
+            .orders
+            .iter()
+            .filter(|(_, e)| e.order.outpoints().iter().any(|o| gone.contains(o)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in orders {
+            self.log(format!("dropping {id}: its coin was spent elsewhere"));
+            self.end_order(
+                &mut st,
+                &id,
+                api_error(&id, "coin_spent", "a coin of the order was spent elsewhere"),
+            );
+            dropped += 1;
+        }
+        for s in st.swaps.values_mut() {
+            let spent = s.coin.as_ref().is_some_and(|c| gone.contains(&c.outpoint));
+            if spent && matches!(s.state, SwapState::Funded | SwapState::Filling) {
+                self.log(format!("rfq {}: deposit spent elsewhere", &s.rfq_id[..8]));
+                s.set(SwapState::Failed, Some("deposit spent elsewhere".into()));
+                dropped += 1;
+            }
+        }
+        // Highest index first: removing an offer shifts the ones after it.
+        let offers: Vec<usize> = (0..st.offers.len())
+            .rev()
+            .filter(|&i| gone.contains(&st.offers[i].coin))
+            .collect();
+        for i in offers {
+            self.remove_offer(&mut st, i);
+            dropped += 1;
+        }
+        dropped
+    }
+
+    /// Takes offer `i` off the book: its coin is gone. Quotes and deposits priced against it fail;
+    /// other swaps' allocations follow the shifted indexes.
+    fn remove_offer(&self, st: &mut State, i: usize) {
+        let offer = st.offers.remove(i);
+        self.log(format!(
+            "offer of maker {} spent elsewhere ({}): off the book",
+            offer.offer.quote_terms.maker, offer.coin
+        ));
+        for s in st.swaps.values_mut() {
+            match s.allocation.offer.cmp(&i) {
+                std::cmp::Ordering::Less => {}
+                std::cmp::Ordering::Equal => {
+                    if s.state.reserves() {
                         s.set(
                             SwapState::Failed,
-                            Some(format!("settlement failed: {}", e.0)),
+                            Some("the maker's offer was spent elsewhere".into()),
                         );
                     }
                 }
-                for o in &round.orders {
-                    self.end_order(
-                        &mut st,
-                        &o.order.id,
-                        api_error(&o.order.id, "settlement_failed", e.0.clone()),
-                    );
-                }
+                std::cmp::Ordering::Greater => s.allocation.offer -= 1,
             }
+        }
+        self.publish_book(&st.offers, &offer.asset);
+    }
+
+    /// Submits the fully signed round to arkd and, once it settled, updates the book. On a
+    /// refusal nothing changes: the caller decides whether to rebuild or [`Self::fail`].
+    async fn settle(&self, round: &Round) -> Result<()> {
+        let prev_tx = round.ark_tx.unsigned_tx.clone();
+        let txid = ark::submit_and_finalize(
+            &self.client,
+            round.ark_tx.clone(),
+            round.checkpoints.clone(),
+        )
+        .await?;
+        let mut st = lock(&self.state);
+        self.log(format!(
+            "{}: settled {} order(s) and {} deposit(s) in {txid}",
+            round.id,
+            round.orders.len(),
+            round.deposits.len()
+        ));
+        for d in &round.deposits {
+            if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                s.fill_txid = Some(txid.to_string());
+                s.set(SwapState::Settled, None);
+            }
+        }
+        let mut assets = HashSet::new();
+        for m in &round.makers {
+            if let Some(o) = st.offers.get_mut(m.offer) {
+                o.coin = OutPoint::new(txid, m.vout);
+                o.sats = m.sats;
+                o.units = m.units;
+                o.prev_tx = prev_tx.clone();
+                assets.insert(o.asset);
+            }
+        }
+        for o in &round.orders {
+            self.end_order(
+                &mut st,
+                &o.order.id,
+                ServerMessage::Settled {
+                    order_id: o.order.id.clone(),
+                    ark_txid: txid.to_string(),
+                },
+            );
+        }
+        for a in assets {
+            self.publish_book(&st.offers, &a);
+        }
+        Ok(())
+    }
+
+    /// Ends a round arkd refused for a reason other than a spent coin: its orders end and its
+    /// deposits fail (the clients reclaim them).
+    fn fail(&self, round: &Round, e: &crate::Error) {
+        let mut st = lock(&self.state);
+        for d in &round.deposits {
+            if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                s.set(
+                    SwapState::Failed,
+                    Some(format!("settlement failed: {}", e.0)),
+                );
+            }
+        }
+        for o in &round.orders {
+            self.end_order(
+                &mut st,
+                &o.order.id,
+                api_error(&o.order.id, "settlement_failed", e.0.clone()),
+            );
         }
     }
 }

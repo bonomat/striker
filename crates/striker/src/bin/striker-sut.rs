@@ -161,6 +161,9 @@ struct MakerConfig {
     rate: RateConfig,
     offer: OfferConfig,
     min_fill: String,
+    /// Seconds the maker's signed quote stands from when it rests (default an hour).
+    #[serde(default)]
+    quote_ttl_secs: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -324,7 +327,12 @@ impl MakerProcess {
             "strikerUrl": api,
             "secretHex": m.secret_hex,
             "db": format!("maker-{i}.sqlite"),
-            "quoteTtlSecs": 3_600,
+            // A test's `quoteTtlSecs` is a quote that lapses: the maker does not refresh it.
+            "quoteTtlSecs": match &m.quote_ttl_secs {
+                Some(t) => amount(t, "quoteTtlSecs")?,
+                None => 3_600,
+            },
+            "refreshQuotes": m.quote_ttl_secs.is_none(),
             "offers": [{
                 "assetId": m.asset_id,
                 "rate": { "num": m.rate.num, "den": m.rate.den },

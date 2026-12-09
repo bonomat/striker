@@ -34,18 +34,19 @@ One JSON file. It holds the maker key, so keep it owner-only (`chmod 600`).
 }
 ```
 
-| Field          | Meaning                                                                                             |
-| -------------- | --------------------------------------------------------------------------------------------------- |
-| `arkUrl`       | arkd's gRPC URL; must be the operator Striker works with.                                           |
-| `strikerUrl`   | Striker's API base URL. Plain `http://`: TLS terminates in a proxy (nginx) in front of either side. |
-| `secretHex`    | The maker key. Its wallet address is printed at start (`wallet` event); fund it there.              |
-| `db`           | The SQLite store, created if missing; relative to the config file's directory.                      |
-| `quoteTtlSecs` | Lifetime of each signed quote (default 600, at least 180). Re-signed at half its life.              |
-| `pollSecs`     | How often quotes, Striker's book and this file are checked (default 5).                             |
-| `offers[]`     | One per asset (`assetId`).                                                                          |
-| `.rate`        | The price: at least `num/den` sats per asset base unit sold.                                        |
-| `.minFill`     | Smallest fill, in asset base units.                                                                 |
-| `.sats/.units` | What moves from the wallet into the offer when it is first rested.                                  |
+| Field           | Meaning                                                                                                                                                    |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `arkUrl`        | arkd's gRPC URL; must be the operator Striker works with.                                                                                                  |
+| `strikerUrl`    | Striker's API base URL. Plain `http://`: TLS terminates in a proxy (nginx) in front of either side.                                                        |
+| `secretHex`     | The maker key. Its wallet address is printed at start (`wallet` event); fund it there.                                                                     |
+| `db`            | The SQLite store, created if missing; relative to the config file's directory.                                                                             |
+| `quoteTtlSecs`  | Lifetime of each signed quote (default 600, at least 180). Re-signed at half its life.                                                                     |
+| `refreshQuotes` | Re-sign quotes at half their lifetime (default `true`). `false`: a quote stands until it expires (then at least 120 s TTL); a price change still re-signs. |
+| `pollSecs`      | How often quotes, Striker's book and this file are checked (default 5).                                                                                    |
+| `offers[]`      | One per asset (`assetId`).                                                                                                                                 |
+| `.rate`         | The price: at least `num/den` sats per asset base unit sold.                                                                                               |
+| `.minFill`      | Smallest fill, in asset base units.                                                                                                                        |
+| `.sats/.units`  | What moves from the wallet into the offer when it is first rested.                                                                                         |
 
 Amounts are decimal strings, as in the API. Unknown fields are refused.
 

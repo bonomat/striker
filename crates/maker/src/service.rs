@@ -332,7 +332,7 @@ impl Service {
 
     /// Whether a quote expiring at `expiry` is due for renewal (past half its lifetime).
     fn due(&self, expiry: u64) -> bool {
-        expiry <= now_secs() + self.config.quote_ttl_secs / 2
+        self.config.refresh_quotes && expiry <= now_secs() + self.config.quote_ttl_secs / 2
     }
 
     /// Signs and stores a fresh quote at `price`, expiring later than any quote signed before for

@@ -234,7 +234,8 @@ impl Striker {
         Ok((true, out))
     }
 
-    fn publish_book(&self, offers: &[RestingOffer], asset: &AssetId) {
+    /// Publishes the asset's book to its subscribers.
+    pub(crate) fn publish_book(&self, offers: &[RestingOffer], asset: &AssetId) {
         let offers = offers
             .iter()
             .filter(|o| &o.asset == asset)
