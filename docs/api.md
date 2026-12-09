@@ -67,7 +67,7 @@ breaking changes are fine until it ships. Makers (`crates/maker`) rest their off
       "coin": { "txid": "…", "vout": 0, "sats": "100000", "units": "100000000000" },
       "quotes": [
         {
-          "side": "sellUsd",
+          "side": "buyBtc",
           "rate": { "num": "1", "den": "100000" },
           "floor": "0",
           "minFill": "100000000",
@@ -101,7 +101,7 @@ replaces its quote:
   "asset": "<asset id>",
   "renew": { "striker": "02…", "window": "43200" },
   "quote": {
-    "side": "sellUsd",
+    "side": "buyBtc",
     "rate": { "num": "1", "den": "100000" },
     "floor": "0",
     "minFill": "1",
@@ -117,7 +117,7 @@ replaces its quote:
   else can rest or re-quote a maker's offer.
 - `renew.striker` must be this Striker's `cosigner` (§2) and `renew.window` `43200`: Striker
   only books offers it can renew.
-- Only `sellUsd` quotes are served (the side taker orders fill). The quote must outlive the
+- Only `buyBtc` quotes are served (the side taker orders fill). The quote must outlive the
   matching margin (60 s) or it is refused with `quote_expired`.
 - **Striker finds the coin itself:** the largest unspent coin at the offer's address on the
   indexer (`404 unknown_coin` if there is none). From then on Striker tracks the coin through its

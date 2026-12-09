@@ -77,7 +77,7 @@ fn quote(v: &Json, at: &str) -> Quote {
         side: if f("side") == 0 {
             Side::SellBtc
         } else {
-            Side::SellUsd
+            Side::BuyBtc
         },
         rate_num: f("rateNum"),
         rate_den: f("rateDen"),
@@ -155,8 +155,8 @@ fn asset_group_index_at_the_script_number_sign_boundary() {
         s(high, "quoteTagHash.sellBtc")
     );
     assert_eq!(
-        hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
-        s(high, "quoteTagHash.sellUsd")
+        hex::encode(quote_tag_hash(&t, Side::BuyBtc).expect("tag")),
+        s(high, "quoteTagHash.buyBtc")
     );
 }
 
@@ -169,8 +169,8 @@ fn quote_tags() {
         s(&v, "quoteTagHash.sellBtc")
     );
     assert_eq!(
-        hex::encode(quote_tag_hash(&t, Side::SellUsd).expect("tag")),
-        s(&v, "quoteTagHash.sellUsd")
+        hex::encode(quote_tag_hash(&t, Side::BuyBtc).expect("tag")),
+        s(&v, "quoteTagHash.buyBtc")
     );
 }
 
@@ -212,8 +212,8 @@ fn check_quote(v: &Json, at: &str, side: Side) {
 }
 
 #[test]
-fn sell_usd_quote_digest_signature_and_witness() {
-    check_quote(&vectors(), "quote", Side::SellUsd);
+fn buy_btc_quote_digest_signature_and_witness() {
+    check_quote(&vectors(), "quote", Side::BuyBtc);
 }
 
 #[test]

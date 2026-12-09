@@ -3,14 +3,14 @@
 The covenants Striker settles with, written once in Arkade Language and shared by every
 implementation. Rust and TypeScript load the same compiled artifact; golden vectors pin the bytes.
 
-| File                                       | What                                                                                                                                                                               |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [offer.ark](./offer.ark)                   | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit                                                        |
-| `offer.json`                               | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand                                                                                                          |
-| [loader.ts](./loader.ts)                   | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn`                                                           |
-| [offer.ts](./offer.ts)                     | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness                                        |
-| [crates/contracts](../crates/contracts)    | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json`                                                                     |
-| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address; a sellUsd and a sellBtc quote with digest and fill witness; the same instance with asset group index 0x8000 |
+| File                                       | What                                                                                                                                                                              |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [offer.ark](./offer.ark)                   | The maker's offer: fill at the signed price (sell BTC, sell the asset), renewal by Striker, owner withdraw, unilateral exit                                                       |
+| `offer.json`                               | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand                                                                                                         |
+| [loader.ts](./loader.ts)                   | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn`                                                          |
+| [offer.ts](./offer.ts)                     | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness                                       |
+| [crates/contracts](../crates/contracts)    | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json`                                                                    |
+| [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address; a buyBtc and a sellBtc quote with digest and fill witness; the same instance with asset group index 0x8000 |
 
 ```sh
 cargo install arkade-compiler --version 0.2.0 --locked   # once: the pinned compiler
@@ -39,7 +39,7 @@ vectors in the same commit, and review the vector diff like code.
   signature, and refuses an offchain spend through the renew leaf.
 - The other paths on arkd (`harness/tests/70-covenant-paths`): sellBtc fills a pure-sats offer
   (the asset lookup on the maker input reads 0) and refuses each attack at its own check; a
-  sellUsd price check with products above 2^64 refuses a fill one sat short (exact big-integer
+  buyBtc price check with products above 2^64 refuses a fill one sat short (exact big-integer
   products, no wrap-around); the owner leaf withdraws with arkd's co-signature. The exit leaf:
   an L1 unroll, refused before arkd's exit delay and spent by the maker alone after it
   (`npm run harness:exit`, ~30 minutes of wall-clock time).

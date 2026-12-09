@@ -58,7 +58,7 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
    holds a coin, resumes it; otherwise it waits until the wallet holds `sats` and `units`, then
    moves them into the covenant (an offer whose coin is gone is rested anew at the next epoch). It
    reuses the stored quote if it still has the configured price and more than half its lifetime,
-   else signs a new `sellUsd` quote, and submits it.
+   else signs a new `buyBtc` quote, and submits it.
 3. Every `pollSecs`: re-reads the config file; re-signs a quote that is past half its lifetime or
    whose `rate`/`minFill` changed (always with a later expiry, which Striker requires), and
    re-submits an offer that Striker's book no longer shows (e.g. after Striker restarted).

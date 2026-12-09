@@ -4,7 +4,7 @@
 import { ArkAddress, Transaction } from '@arkade-os/sdk';
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { offerContract, SELL_USD, signQuote } from '../../contracts/offer.js';
+import { BUY_BTC, offerContract, signQuote } from '../../contracts/offer.js';
 import { BTC, checkFill, type OrderBody, type ServerMessage, signFill, signOrder } from '../../sdk/ts/src/index.js';
 import { type RfqClient, rfqClient, type RfqQuote, type RfqStatus } from '../actors/rfq.js';
 import { type TakerB, takerB } from '../actors/taker-b.js';
@@ -390,7 +390,7 @@ test(
     );
     const sold = 10n * UNIT, paid = owed(sold, CHEAP);
     const signedQuote = signQuote(offer, {
-      side: SELL_USD,
+      side: BUY_BTC,
       rateNum: CHEAP.num,
       rateDen: CHEAP.den,
       floor: 0n,
@@ -406,9 +406,9 @@ test(
       {
         coin,
         tapTree: offer.tree.encode(),
-        tapLeafScript: offer.leaf('sellUsd'),
-        script: offer.fill[SELL_USD],
-        witness: offer.fillWitness(SELL_USD, signedQuote.message, signedQuote.signature),
+        tapLeafScript: offer.leaf('buyBtc'),
+        script: offer.fill[BUY_BTC],
+        witness: offer.fillWitness(BUY_BTC, signedQuote.message, signedQuote.signature),
       },
       mine,
     ];

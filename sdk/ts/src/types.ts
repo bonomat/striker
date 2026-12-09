@@ -20,7 +20,7 @@ export interface Info {
 }
 
 export interface BookQuote {
-  side: 'sellBtc' | 'sellUsd';
+  side: 'sellBtc' | 'buyBtc';
   rate: Rate;
   floor: string;
   minFill: string;

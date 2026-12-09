@@ -10,9 +10,9 @@ import { type Artifact, type Instance, instantiate, type Operator } from './load
 export const OFFER_ARTIFACT: Artifact = JSON.parse(readFileSync(new URL('./offer.json', import.meta.url), 'utf8'));
 
 /** Which balance the maker sells; each side is its own spend path and its own quote tag. */
-export const SELL_BTC = 0, SELL_USD = 1;
-export type Side = typeof SELL_BTC | typeof SELL_USD;
-export const FILL_FN = ['sellBtc', 'sellUsd'] as const;
+export const SELL_BTC = 0, BUY_BTC = 1;
+export type Side = typeof SELL_BTC | typeof BUY_BTC;
+export const FILL_FN = ['sellBtc', 'buyBtc'] as const;
 
 export const QUOTE_TAG = 'striker/quote/v2';
 export const QUOTE_LENGTH = 40;
@@ -100,7 +100,7 @@ export function offerContract(t: OfferTerms, operator: Operator): OfferContract 
     maker: t.maker,
     asset: t.asset,
     tagSellBtc: quoteTagHash(t, SELL_BTC),
-    tagSellUsd: quoteTagHash(t, SELL_USD),
+    tagBuyBtc: quoteTagHash(t, BUY_BTC),
     striker: t.striker.slice(1),
     cosigner: new TextEncoder().encode(cosigner),
     renewWindow: t.renewWindow,
@@ -108,10 +108,10 @@ export function offerContract(t: OfferTerms, operator: Operator): OfferContract 
   return {
     ...inst,
     ...t,
-    fill: [inst.arkade.sellBtc!, inst.arkade.sellUsd!],
+    fill: [inst.arkade.sellBtc!, inst.arkade.buyBtc!],
     renew: inst.arkade.renew!,
     cosigner,
-    leaves: { fill: ['sellBtc', 'sellUsd'], renew: 'renew', owner: 'owner', exit: 'exit' },
+    leaves: { fill: ['sellBtc', 'buyBtc'], renew: 'renew', owner: 'owner', exit: 'exit' },
     fillWitness: (side, quote, signature) => inst.witness(FILL_FN[side], { quoteSig: signature, quote }),
   };
 }

@@ -4,6 +4,7 @@
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import {
+  BUY_BTC,
   encodeQuote,
   type OfferContract,
   offerContract,
@@ -12,7 +13,6 @@ import {
   quoteDigest,
   quoteTagHash,
   SELL_BTC,
-  SELL_USD,
 } from './offer.js';
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -21,8 +21,8 @@ const key = (n: number) => new Uint8Array(32).fill(n);
 /** Everything the contract derives from its constructor values, without a quote. */
 function instanceVectors(terms: OfferTerms, c: OfferContract, operatorKey: Uint8Array) {
   return {
-    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), sellUsd: hex(quoteTagHash(terms, SELL_USD)) },
-    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), sellUsd: hex(c.arkade.sellUsd!), renew: hex(c.renew) },
+    quoteTagHash: { sellBtc: hex(quoteTagHash(terms, SELL_BTC)), buyBtc: hex(quoteTagHash(terms, BUY_BTC)) },
+    arkadeScripts: { sellBtc: hex(c.arkade.sellBtc!), buyBtc: hex(c.arkade.buyBtc!), renew: hex(c.renew) },
     leaves: Object.entries(c.leafScripts).map(([name, script]) => ({ name, script: hex(script) })),
     pkScript: hex(c.tree.pkScript),
     address: c.address('tark', operatorKey),
@@ -55,8 +55,8 @@ export function offerVectors() {
     renewWindow: 43_200n,
   };
   const c = offerContract(terms, operator);
-  const sellUsd: Quote = {
-    side: SELL_USD,
+  const buyBtc: Quote = {
+    side: BUY_BTC,
     rateNum: 1n,
     rateDen: 100_000n,
     floor: 0n,
@@ -87,7 +87,7 @@ export function offerVectors() {
       renewWindow: terms.renewWindow.toString(),
     },
     ...instanceVectors(terms, c, operator.key),
-    quote: quoteVectors(terms, c, sellUsd, makerSecret),
+    quote: quoteVectors(terms, c, buyBtc, makerSecret),
     quoteSellBtc: quoteVectors(terms, c, sellBtc, makerSecret),
     highGroupIndex: {
       asset: high.asset,

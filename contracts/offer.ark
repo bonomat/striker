@@ -4,7 +4,7 @@
 //
 // Spend paths, in tree order:
 //   sellBtc  the maker sells sats for the asset    (operator-enforced, arkd co-signs)
-//   sellUsd  the maker sells the asset for sats    (operator-enforced, arkd co-signs)
+//   buyBtc   the maker sells the asset for sats    (operator-enforced, arkd co-signs)
 //   renew    Striker moves the offer, unchanged, into a new batch before it expires
 //   owner    maker + operator: withdraw, re-price (epoch bump)
 //   exit     maker alone after the operator's unilateral exit delay
@@ -31,7 +31,7 @@ contract Offer(
   pubkey maker,
   AssetId asset,
   bytes32 tagSellBtc,
-  bytes32 tagSellUsd,
+  bytes32 tagBuyBtc,
   pubkey striker,
   bytes cosigner,
   int renewWindow
@@ -49,14 +49,14 @@ contract Offer(
 
   @allow(unsigned-spend-path, "anyone may fill; the maker's quote signature and price checks authorize it")
   @allow(output-script-unchecked, "the change output's script is pinned by this.tunnel in fill()")
-  function sellUsd(signature quoteSig, bytes quote) {
-    fill(quoteSig, quote, tagSellUsd,
+  function buyBtc(signature quoteSig, bytes quote) {
+    fill(quoteSig, quote, tagBuyBtc,
       tx.inputs[this.activeInputIndex].assets.tryLookup(asset).amount,
       tx.outputs[this.activeInputIndex].assets.tryLookup(asset).amount,
       tx.input.current.value, tx.outputs[this.activeInputIndex].value);
   }
-  function sellUsd(signature operatorSig, signature scriptSig) tapscript {
-    require(checkMultisig([operator, tweak(operator, sellUsd)], [operatorSig, scriptSig]));
+  function buyBtc(signature operatorSig, signature scriptSig) tapscript {
+    require(checkMultisig([operator, tweak(operator, buyBtc)], [operatorSig, scriptSig]));
   }
 
   @allow(unsigned-spend-path, "its leaf requires Striker's signature; the script pins the renewed output")

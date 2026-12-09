@@ -135,13 +135,13 @@ funds new dust, and proceeds can immediately back offers on the other side.
 
 **Leaves**
 
-| Leaf            | Spend condition                                                                                                                                                               |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fill sell-BTC   | Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                                                      |
-| Fill sell-asset | Same, the other direction                                                                                                                                                     |
-| Owner           | Maker key: withdraw, re-price, epoch bump                                                                                                                                     |
-| Renew           | Striker only (`[striker, arkd, emulator]`): batch registration only, script and value preserved. Proven on a separate test covenant; the prototype adds it to the offer tree. |
-| Exit (L1)       | Maker key + CSV                                                                                                                                                               |
+| Leaf           | Spend condition                                                                                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fill `sellBtc` | The maker sells BTC for the asset. Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                   |
+| Fill `buyBtc`  | The maker buys BTC with the asset. Same checks                                                                                                                                |
+| Owner          | Maker key: withdraw, re-price, epoch bump                                                                                                                                     |
+| Renew          | Striker only (`[striker, arkd, emulator]`): batch registration only, script and value preserved. Proven on a separate test covenant; the prototype adds it to the offer tree. |
+| Exit (L1)      | Maker key + CSV                                                                                                                                                               |
 
 **Fill rules** for maker input `i`, change at its paired output (fixed index pairing, so two
 makers can never count one output):

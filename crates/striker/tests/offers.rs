@@ -35,7 +35,7 @@ fn submission(maker: &Keypair, striker: &Keypair, expiry: u64) -> wire::OfferSub
         asset: ASSET.into(),
     };
     let quote = Quote {
-        side: Side::SellUsd,
+        side: Side::BuyBtc,
         rate_num: 1,
         rate_den: 100_000,
         floor: 0,
@@ -52,7 +52,7 @@ fn submission(maker: &Keypair, striker: &Keypair, expiry: u64) -> wire::OfferSub
             window: "43200".into(),
         },
         quote: wire::BookQuote {
-            side: "sellUsd".into(),
+            side: "buyBtc".into(),
             rate: wire::Rate {
                 num: "1".into(),
                 den: "100000".into(),

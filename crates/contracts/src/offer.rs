@@ -27,14 +27,14 @@ pub const QUOTE_LENGTH: usize = 40;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     SellBtc = 0,
-    SellUsd = 1,
+    BuyBtc = 1,
 }
 
 impl Side {
     pub fn function(self) -> &'static str {
         match self {
             Side::SellBtc => "sellBtc",
-            Side::SellUsd => "sellUsd",
+            Side::BuyBtc => "buyBtc",
         }
     }
 }
@@ -169,8 +169,8 @@ impl Offer {
                 Value::Bytes(quote_tag_hash(&quote, Side::SellBtc)?.to_vec()),
             ),
             (
-                "tagSellUsd",
-                Value::Bytes(quote_tag_hash(&quote, Side::SellUsd)?.to_vec()),
+                "tagBuyBtc",
+                Value::Bytes(quote_tag_hash(&quote, Side::BuyBtc)?.to_vec()),
             ),
             (
                 "striker",
