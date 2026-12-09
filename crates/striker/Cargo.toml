@@ -1,0 +1,23 @@
+[package]
+name = "striker"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Striker: batches many takers against many makers' offer covenants in one Arkade transaction"
+
+[dependencies]
+ark-core = "=0.13.0"
+ark-rest = "=0.13.0"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+bitcoin = { version = "=0.32.102", features = ["base64", "rand-std"] }
+futures = "=0.3.34"
+hex = "=0.4.3"
+reqwest = { version = "=0.12.28", default-features = false }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+striker-contracts = { path = "../contracts" }
+thiserror = "=1.0.69"
+tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 // Taker B (our TypeScript taker SDK over the Striker API, docs/api.md) against the system under
-// test, alone and together with Taker A. Outcomes are checked on arkd's indexer. The spike serves
-// no API, so these are todo until the Rust Striker does; each must fail for that reason.
+// test, alone and together with Taker A. Outcomes are checked on arkd's indexer. Runs against the
+// Rust Striker (crates/striker) unless STRIKER_SUT says otherwise; the spike serves no API.
 // The SDK's refusals of a malicious Striker are covered offline in sdk/ts/test/check.test.ts.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
@@ -17,9 +17,9 @@ import {
   issueAsset,
   waitFor,
 } from '../env.js';
-import { launch, type MakerSpec, type Sut } from '../sut.js';
+import { launch, type MakerSpec, RUST_SUT, type Sut } from '../sut.js';
 
-const TODO = 'needs the Striker API (docs/api.md), served by the Rust Striker; the spike has none';
+const TODO_A = 'needs the Nostr RFQ solver in the Rust Striker (Taker A)';
 const UNIT = 100_000_000n;
 /** Maker price, 100 000 USD/BTC: sats per asset base unit. */
 const PRICE = { num: 1n, den: 100_000n };
@@ -49,7 +49,7 @@ after(async () => {
 });
 
 async function sut(makers: MakerSpec[]) {
-  const s = await launch(env, usd, makers, { feeSats: 500n, feeAddress });
+  const s = await launch(env, usd, makers, { feeSats: 500n, feeAddress, sut: RUST_SUT });
   running.push(s);
   assert.ok(s.api, 'the SUT reports no Striker API (`ready.api`)');
   return { ...s, api: s.api };
@@ -76,7 +76,7 @@ async function buyUsd(api: string, label = 'taker B') {
 
 test(
   'Taker B alone: order over the API, the SDK checks and signs, arkd settles',
-  { timeout: 300_000, todo: TODO },
+  { timeout: 300_000 },
   async () => {
     const s = await sut([maker()]);
     const offer = s.makers[0]!.offerAddress;
@@ -94,7 +94,7 @@ test(
 
 test('Taker A and Taker B at once against one maker settle in one transaction', {
   timeout: 300_000,
-  todo: TODO,
+  todo: TODO_A,
 }, async () => {
   const s = await sut([maker()]);
   const want = 20n * UNIT;
@@ -113,7 +113,7 @@ test('Taker A and Taker B at once against one maker settle in one transaction', 
   }
 });
 
-test('two makers: Taker B fills at the better price', { timeout: 300_000, todo: TODO }, async () => {
+test('two makers: Taker B fills at the better price', { timeout: 300_000 }, async () => {
   const cheap = { num: 95n, den: 10_000_000n }; // 95 000 USD/BTC: more units per sat for the taker
   const s = await sut([maker(), maker({ rate: cheap })]);
   const [dear, best] = s.makers.map(m => m.offerAddress) as [string, string];
@@ -127,7 +127,7 @@ test('two makers: Taker B fills at the better price', { timeout: 300_000, todo: 
 
 test(
   'a taker that never signs is dropped; the round settles without it',
-  { timeout: 300_000, todo: TODO },
+  { timeout: 300_000 },
   async () => {
     const s = await sut([maker()]);
     // A silent taker: places a valid order, then ignores the signing request.

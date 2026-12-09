@@ -1,0 +1,740 @@
+//! Rounds (docs/api.md §5): every `window`, match the open orders against the book, build one
+//! Arkade transaction settling all of them, ask each taker to sign it, and submit it to arkd.
+//! A taker that refuses, signs wrongly or misses the deadline is dropped and the round rebuilt
+//! without it.
+
+use crate::ark;
+use crate::book::match_orders;
+use crate::book::Allocation;
+use crate::book::RestingOffer;
+use crate::book::SIDE;
+use crate::error::Context;
+use crate::order::ValidOrder;
+use crate::wire;
+use crate::wire::ServerMessage;
+use crate::Result;
+use ark_core::asset::packet::add_asset_packet_to_psbt;
+use ark_core::asset::packet::AssetGroup;
+use ark_core::asset::packet::AssetInput;
+use ark_core::asset::packet::AssetOutput;
+use ark_core::asset::packet::Packet as AssetPacket;
+use ark_core::asset::AssetId;
+use ark_core::introspector::packet as introspector_packet;
+use ark_core::introspector::packet::IntrospectorEntry;
+use ark_core::introspector::prev_tx::set_prev_ark_tx;
+use ark_core::send::build_offchain_transactions;
+use ark_core::send::SendReceiver;
+use ark_core::send::VtxoInput;
+use ark_core::server::Asset;
+use ark_core::server::Info;
+use ark_core::ArkAddress;
+use bitcoin::key::Keypair;
+use bitcoin::psbt::Psbt;
+use bitcoin::Amount;
+use bitcoin::OutPoint;
+use bitcoin::Witness;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+pub struct Config {
+    pub ark_url: String,
+    pub fee_sats: u64,
+    pub fee_address: ArkAddress,
+    pub window: Duration,
+    pub sign_timeout: Duration,
+    pub min_order: u64,
+}
+
+/// Striker's state shared by the API and the round engine.
+pub struct Striker {
+    pub client: ark_rest::Client,
+    pub indexer: crate::indexer::Indexer,
+    pub info: Info,
+    pub keypair: Keypair,
+    pub config: Config,
+    pub state: Mutex<State>,
+    pub hub: Hub,
+    pub replies: mpsc::UnboundedSender<Reply>,
+    pub log: Box<dyn Fn(String) + Send + Sync>,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub offers: Vec<RestingOffer>,
+    pub orders: HashMap<String, OrderEntry>,
+    /// Open orders in arrival order.
+    pub queue: Vec<String>,
+    pub locked: HashSet<OutPoint>,
+    /// The pending `sign` message per order, replayed on subscribe.
+    pub pending_sign: HashMap<String, String>,
+}
+
+pub struct OrderEntry {
+    pub order: ValidOrder,
+    pub expires_ms: u64,
+    pub in_round: bool,
+}
+
+/// A taker's answer to a `sign` request.
+pub enum Reply {
+    Signature {
+        round_id: String,
+        order_id: String,
+        ark_tx: String,
+        checkpoints: BTreeMap<String, String>,
+    },
+    Refuse {
+        round_id: String,
+        order_id: String,
+        reason: String,
+    },
+}
+
+/// WebSocket fan-out by topic (`order:<id>`, `book:btc/<asset>`).
+#[derive(Default)]
+pub struct Hub {
+    subs: Mutex<HashMap<String, Vec<mpsc::UnboundedSender<String>>>>,
+}
+
+impl Hub {
+    pub fn subscribe(&self, topic: &str, tx: mpsc::UnboundedSender<String>) {
+        lock(&self.subs).entry(topic.into()).or_default().push(tx);
+    }
+
+    pub fn publish(&self, topic: &str, m: &ServerMessage) {
+        let Ok(text) = serde_json::to_string(m) else {
+            return;
+        };
+        if let Some(subs) = lock(&self.subs).get_mut(topic) {
+            subs.retain(|tx| tx.send(text.clone()).is_ok());
+        }
+    }
+}
+
+/// Locks a mutex, recovering the data if a panicking thread poisoned it.
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn order_topic(id: &str) -> String {
+    format!("order:{id}")
+}
+
+pub fn book_topic(asset: &AssetId) -> String {
+    format!("book:{}/{asset}", wire::BTC)
+}
+
+fn api_error(order_id: &str, code: &str, message: impl Into<String>) -> ServerMessage {
+    ServerMessage::Error {
+        order_id: Some(order_id.into()),
+        error: wire::ApiError {
+            code: code.into(),
+            message: message.into(),
+        },
+    }
+}
+
+impl Striker {
+    pub fn log(&self, line: impl Into<String>) {
+        (self.log)(line.into())
+    }
+
+    pub fn book(&self, asset: Option<&AssetId>) -> wire::Book {
+        let st = lock(&self.state);
+        wire::Book {
+            offers: st
+                .offers
+                .iter()
+                .filter(|o| asset.is_none_or(|a| &o.asset == a))
+                .map(RestingOffer::wire)
+                .collect(),
+        }
+    }
+
+    /// Ends an order that is not in a round: frees its coins and tells its subscribers.
+    fn end_order(&self, st: &mut State, id: &str, m: ServerMessage) {
+        if let Some(e) = st.orders.remove(id) {
+            for o in e.order.outpoints() {
+                st.locked.remove(&o);
+            }
+        }
+        st.queue.retain(|q| q != id);
+        st.pending_sign.remove(id);
+        self.hub.publish(&order_topic(id), &m);
+    }
+
+    /// Cancels an open order (not in a signing round). `Ok(false)`: no such order.
+    pub fn cancel(&self, id: &str) -> std::result::Result<bool, &'static str> {
+        let mut st = lock(&self.state);
+        match st.orders.get(id) {
+            None => Ok(false),
+            Some(e) if e.in_round => Err("order_in_round"),
+            Some(_) => {
+                self.end_order(
+                    &mut st,
+                    id,
+                    api_error(id, "cancelled", "cancelled by the taker"),
+                );
+                Ok(true)
+            }
+        }
+    }
+
+    fn expire(&self) {
+        let now = ark::now_ms();
+        let mut st = lock(&self.state);
+        let due: Vec<String> = st
+            .orders
+            .iter()
+            .filter(|(_, e)| !e.in_round && e.expires_ms <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            self.end_order(
+                &mut st,
+                &id,
+                ServerMessage::Expired {
+                    order_id: id.clone(),
+                },
+            );
+        }
+    }
+
+    /// Runs rounds forever.
+    pub async fn run(self: Arc<Self>, mut replies: mpsc::UnboundedReceiver<Reply>) {
+        let mut n = 0u64;
+        loop {
+            tokio::time::sleep(self.config.window).await;
+            self.expire();
+            // Rebuild without dropped takers until the round settles or nothing is left to fill.
+            loop {
+                n += 1;
+                let round_id = format!("r{n}");
+                let round = match self.plan(&round_id) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break,
+                    Err(e) => {
+                        self.log(format!("{round_id}: cannot build: {e}"));
+                        break;
+                    }
+                };
+                match self.collect(round, &mut replies).await {
+                    Collected::Signed(round) => {
+                        self.settle(round).await;
+                        break;
+                    }
+                    Collected::Dropped { round, dropped } => {
+                        self.rebuild(&round, &dropped);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Matches the open orders and builds the round's transaction; marks its orders in round.
+    fn plan(&self, round_id: &str) -> Result<Option<Round>> {
+        let mut st = lock(&self.state);
+        let open: Vec<String> = st.queue.clone();
+        if open.is_empty() {
+            return Ok(None);
+        }
+        let liquidity: Vec<_> = st.offers.iter().map(RestingOffer::liquidity).collect();
+        let wants: Vec<_> = open
+            .iter()
+            .filter_map(|id| st.orders.get(id))
+            .map(|e| e.order.want)
+            .collect();
+        let now_secs = ark::now_ms() / 1000;
+        let allocations = match_orders(&liquidity, &wants, now_secs);
+        let fills: Vec<(ValidOrder, Allocation)> = open
+            .iter()
+            .zip(allocations)
+            .filter_map(|(id, a)| Some((st.orders.get(id)?.order.clone(), a?)))
+            .collect();
+        if fills.is_empty() {
+            return Ok(None);
+        }
+        let round = build_round(
+            round_id,
+            &self.info,
+            &st.offers,
+            fills,
+            &self.config.fee_address,
+        );
+        let round = match round {
+            Ok(r) => r,
+            Err(e) => {
+                // Do not retry the same orders forever: end them.
+                for id in open {
+                    self.end_order(&mut st, &id, api_error(&id, "round_failed", e.0.clone()));
+                }
+                return Err(e);
+            }
+        };
+        for o in &round.orders {
+            if let Some(e) = st.orders.get_mut(&o.order.id) {
+                e.in_round = true;
+            }
+            st.queue.retain(|q| q != &o.order.id);
+        }
+        Ok(Some(round))
+    }
+
+    /// Sends `sign` to every taker of the round and collects their signatures until all signed,
+    /// one fails, or the deadline passes.
+    async fn collect(
+        &self,
+        mut round: Round,
+        replies: &mut mpsc::UnboundedReceiver<Reply>,
+    ) -> Collected {
+        let deadline_ms = ark::now_ms() + self.config.sign_timeout.as_millis() as u64;
+        {
+            let mut st = lock(&self.state);
+            for o in &round.orders {
+                let m = ServerMessage::Sign {
+                    round_id: round.id.clone(),
+                    order_id: o.order.id.clone(),
+                    ark_tx: round.ark_tx.to_string(),
+                    checkpoints: o
+                        .inputs
+                        .iter()
+                        .map(|&i| (i.to_string(), round.checkpoints[i].to_string()))
+                        .collect(),
+                    fill: wire::Fill {
+                        sold: o.order.want.sats.to_string(),
+                        received: o.allocation.units.to_string(),
+                        fee: o.order.want.fee.to_string(),
+                        makers: vec![o.maker.clone()],
+                    },
+                    deadline: deadline_ms,
+                };
+                if let Ok(text) = serde_json::to_string(&m) {
+                    st.pending_sign.insert(o.order.id.clone(), text);
+                }
+                self.hub.publish(&order_topic(&o.order.id), &m);
+            }
+        }
+        let mut signed: HashSet<String> = HashSet::new();
+        let deadline = tokio::time::Instant::now() + self.config.sign_timeout;
+        while signed.len() < round.orders.len() {
+            let reply = tokio::select! {
+                r = replies.recv() => r,
+                _ = tokio::time::sleep_until(deadline) => None,
+            };
+            let Some(reply) = reply else { break };
+            match reply {
+                Reply::Refuse {
+                    round_id,
+                    order_id,
+                    reason,
+                } if round_id == round.id && round.has(&order_id) => {
+                    // Advisory only: a refusal is not authenticated (anyone may claim to be the
+                    // taker), so it must not drop an order. One that does not sign is dropped at
+                    // the deadline.
+                    self.log(format!("{round_id}: {order_id} refused: {reason}"));
+                }
+                Reply::Signature {
+                    round_id,
+                    order_id,
+                    ark_tx,
+                    checkpoints,
+                } if round_id == round.id && round.has(&order_id) => {
+                    if signed.contains(&order_id) {
+                        continue;
+                    }
+                    match round.apply_signature(&order_id, &ark_tx, &checkpoints) {
+                        Ok(()) => {
+                            signed.insert(order_id);
+                        }
+                        Err(e) => {
+                            self.log(format!("{round_id}: {order_id} signed wrongly: {e}"));
+                            return Collected::Dropped {
+                                round,
+                                dropped: vec![(order_id, format!("bad signature: {e}"))],
+                            };
+                        }
+                    }
+                }
+                Reply::Signature { .. } | Reply::Refuse { .. } => {} /* a stale round or an order
+                                                                      * not in it */
+            }
+        }
+        if signed.len() == round.orders.len() {
+            return Collected::Signed(round);
+        }
+        let dropped = round
+            .orders
+            .iter()
+            .filter(|o| !signed.contains(&o.order.id))
+            .map(|o| {
+                (
+                    o.order.id.clone(),
+                    "did not sign before the deadline".to_string(),
+                )
+            })
+            .collect();
+        Collected::Dropped { round, dropped }
+    }
+
+    /// Ends the dropped orders; the others go back to the front of the queue for the rebuild.
+    fn rebuild(&self, round: &Round, dropped: &[(String, String)]) {
+        let mut st = lock(&self.state);
+        for (id, why) in dropped {
+            self.log(format!("{}: dropping {id}: {why}", round.id));
+            self.end_order(&mut st, id, api_error(id, "dropped", why.clone()));
+        }
+        let mut back = vec![];
+        for o in &round.orders {
+            let id = &o.order.id;
+            st.pending_sign.remove(id);
+            if let Some(e) = st.orders.get_mut(id) {
+                e.in_round = false;
+                back.push(id.clone());
+                self.hub.publish(
+                    &order_topic(id),
+                    &ServerMessage::Rebuilt {
+                        round_id: round.id.clone(),
+                    },
+                );
+            }
+        }
+        back.append(&mut st.queue);
+        st.queue = back;
+    }
+
+    /// Submits the fully signed round to arkd and updates the book.
+    async fn settle(&self, round: Round) {
+        let prev_tx = round.ark_tx.unsigned_tx.clone();
+        let result = ark::submit_and_finalize(&self.client, round.ark_tx, round.checkpoints).await;
+        let mut st = lock(&self.state);
+        match result {
+            Ok(txid) => {
+                self.log(format!(
+                    "{}: settled {} order(s) in {txid}",
+                    round.id,
+                    round.orders.len()
+                ));
+                let mut assets = HashSet::new();
+                for m in &round.makers {
+                    if let Some(o) = st.offers.get_mut(m.offer) {
+                        o.coin = OutPoint::new(txid, m.vout);
+                        o.sats = m.sats;
+                        o.units = m.units;
+                        o.prev_tx = prev_tx.clone();
+                        assets.insert(o.asset);
+                    }
+                }
+                for o in &round.orders {
+                    self.end_order(
+                        &mut st,
+                        &o.order.id,
+                        ServerMessage::Settled {
+                            order_id: o.order.id.clone(),
+                            ark_txid: txid.to_string(),
+                        },
+                    );
+                }
+                for a in assets {
+                    let offers = st
+                        .offers
+                        .iter()
+                        .filter(|o| o.asset == a)
+                        .map(RestingOffer::wire)
+                        .collect();
+                    self.hub
+                        .publish(&book_topic(&a), &ServerMessage::Book { offers });
+                }
+            }
+            Err(e) => {
+                self.log(format!("{}: arkd refused the settlement: {e}", round.id));
+                for o in &round.orders {
+                    self.end_order(
+                        &mut st,
+                        &o.order.id,
+                        api_error(&o.order.id, "settlement_failed", e.0.clone()),
+                    );
+                }
+            }
+        }
+    }
+}
+
+enum Collected {
+    Signed(Round),
+    Dropped {
+        round: Round,
+        dropped: Vec<(String, String)>,
+    },
+}
+
+/// One round's transaction and who is in it.
+pub struct Round {
+    pub id: String,
+    pub ark_tx: Psbt,
+    pub checkpoints: Vec<Psbt>,
+    pub orders: Vec<RoundOrder>,
+    pub makers: Vec<MakerLeg>,
+}
+
+pub struct RoundOrder {
+    pub order: ValidOrder,
+    pub allocation: Allocation,
+    /// Ark tx input indexes of the order's coins.
+    pub inputs: Vec<usize>,
+    /// Key of the maker that fills it.
+    pub maker: String,
+}
+
+/// A maker's offer in the round: spent at input `vout`, its change at output `vout`.
+pub struct MakerLeg {
+    pub offer: usize,
+    pub vout: u32,
+    pub sats: u64,
+    pub units: u64,
+}
+
+impl Round {
+    fn has(&self, order_id: &str) -> bool {
+        self.orders.iter().any(|o| o.order.id == order_id)
+    }
+
+    /// Checks a taker's signed ark tx and checkpoints and merges its signatures. All or nothing.
+    fn apply_signature(
+        &mut self,
+        order_id: &str,
+        ark_tx: &str,
+        checkpoints: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        let o = self
+            .orders
+            .iter()
+            .find(|o| o.order.id == order_id)
+            .context("order not in round")?;
+        let theirs = Psbt::from_str(ark_tx).context("arkTx")?;
+        let mut ark = self.ark_tx.clone();
+        let mut cps: Vec<(usize, Psbt)> = vec![];
+        for &i in &o.inputs {
+            ark::take_signature(&mut ark, &theirs, i, &o.order.key)?;
+            let cp = checkpoints
+                .get(&i.to_string())
+                .context(format!("no checkpoint for input {i}"))?;
+            let cp = Psbt::from_str(cp).context("checkpoint")?;
+            let mut ours = self.checkpoints[i].clone();
+            ark::take_signature(&mut ours, &cp, 0, &o.order.key)
+                .context(format!("checkpoint {i}"))?;
+            cps.push((i, ours));
+        }
+        self.ark_tx = ark;
+        for (i, cp) in cps {
+            self.checkpoints[i] = cp;
+        }
+        Ok(())
+    }
+}
+
+/// Adds `amount` of `asset` to a list of assets.
+fn add_asset(list: &mut Vec<Asset>, asset_id: AssetId, amount: u64) {
+    if amount == 0 {
+        return;
+    }
+    match list.iter_mut().find(|a| a.asset_id == asset_id) {
+        Some(a) => a.amount += amount,
+        None => list.push(Asset { asset_id, amount }),
+    }
+}
+
+/// Builds the round's transaction: maker offers first (change at the same index), then each
+/// order's coins; outputs are the makers' changes, each taker's payout and change, and Striker's
+/// fee as the transaction's change; then the asset and introspector packets and the anchor.
+pub fn build_round(
+    id: &str,
+    info: &Info,
+    offers: &[RestingOffer],
+    fills: Vec<(ValidOrder, Allocation)>,
+    fee_address: &ArkAddress,
+) -> Result<Round> {
+    let mut used: Vec<usize> = fills.iter().map(|(_, a)| a.offer).collect();
+    used.sort();
+    used.dedup();
+
+    let mut inputs: Vec<VtxoInput> = vec![];
+    let mut receivers: Vec<SendReceiver> = vec![];
+    let mut makers = vec![];
+    for (vin, &o) in used.iter().enumerate() {
+        let offer = offers.get(o).context("allocation to an unknown offer")?;
+        let (paid, sold) = fills
+            .iter()
+            .filter(|(_, a)| a.offer == o)
+            .fold((0u64, 0u64), |(p, s), (_, a)| {
+                (p + a.maker_sats, s + a.units)
+            });
+        let sats = offer.sats + paid;
+        let units = offer.units.checked_sub(sold).context("offer oversold")?;
+        inputs.push(offer.input()?);
+        let mut assets = vec![];
+        add_asset(&mut assets, offer.asset, units);
+        receivers.push(SendReceiver {
+            address: offer.offer.instance.address(),
+            amount: Amount::from_sat(sats),
+            assets,
+        });
+        makers.push(MakerLeg {
+            offer: o,
+            vout: u32::try_from(vin).context("too many inputs")?,
+            sats,
+            units,
+        });
+    }
+
+    let dust = info.dust.to_sat();
+    let mut orders = vec![];
+    for (order, allocation) in fills {
+        let first = inputs.len();
+        inputs.extend(order.coins.iter().map(|c| c.input.clone()));
+        let back = order
+            .total_sats()
+            .checked_sub(order.want.sats)
+            .context("coins below the amount")?;
+        let mut returned = vec![];
+        for c in &order.coins {
+            for a in &c.assets {
+                add_asset(&mut returned, a.asset_id, a.amount);
+            }
+        }
+        if order.payout == order.change {
+            add_asset(&mut returned, order.asset, allocation.units);
+            receivers.push(SendReceiver {
+                address: order.payout,
+                amount: Amount::from_sat(back),
+                assets: returned,
+            });
+        } else {
+            receivers.push(SendReceiver {
+                address: order.payout,
+                amount: Amount::from_sat(dust),
+                assets: vec![Asset {
+                    asset_id: order.asset,
+                    amount: allocation.units,
+                }],
+            });
+            receivers.push(SendReceiver {
+                address: order.change,
+                amount: Amount::from_sat(back - dust),
+                assets: returned,
+            });
+        }
+        let maker = offers
+            .get(allocation.offer)
+            .map(|o| o.offer.quote_terms.maker.to_string())
+            .unwrap_or_default();
+        orders.push(RoundOrder {
+            inputs: (first..first + order.coins.len()).collect(),
+            order,
+            allocation,
+            maker,
+        });
+    }
+
+    // The fee is what is left over: build_offchain_transactions pays it to the "change" address.
+    let mut built = build_offchain_transactions(&receivers, fee_address, &inputs, info)
+        .context("build round tx")?;
+
+    let mut groups: Vec<AssetGroup> = vec![];
+    let mut group = |id: AssetId| -> usize {
+        match groups.iter().position(|g| g.asset_id == Some(id)) {
+            Some(i) => i,
+            None => {
+                groups.push(AssetGroup {
+                    asset_id: Some(id),
+                    control_asset: None,
+                    metadata: None,
+                    inputs: vec![],
+                    outputs: vec![],
+                });
+                groups.len() - 1
+            }
+        }
+    };
+    let mut asset_ins = vec![];
+    for (vin, input) in inputs.iter().enumerate() {
+        for a in input.assets() {
+            asset_ins.push((group(a.asset_id), vin, a.amount));
+        }
+    }
+    let mut asset_outs = vec![];
+    for (vout, r) in receivers.iter().enumerate() {
+        for a in &r.assets {
+            asset_outs.push((group(a.asset_id), vout, a.amount));
+        }
+    }
+    for (g, vin, amount) in asset_ins {
+        groups[g].inputs.push(AssetInput {
+            input_index: u16::try_from(vin).context("input index")?,
+            amount,
+        });
+    }
+    for (g, vout, amount) in asset_outs {
+        groups[g].outputs.push(AssetOutput {
+            output_index: u16::try_from(vout).context("output index")?,
+            amount,
+        });
+    }
+    if !groups.is_empty() {
+        add_asset_packet_to_psbt(&mut built.ark_tx, &AssetPacket { groups })
+            .context("asset packet")?;
+    }
+
+    let mut entries = vec![];
+    for m in &makers {
+        let offer = &offers[m.offer];
+        let witness = offer
+            .offer
+            .fill_witness(SIDE, &offer.message, &offer.signature)
+            .context("fill witness")?;
+        entries.push(IntrospectorEntry {
+            vin: u16::try_from(m.vout).context("input index")?,
+            script: offer.offer.fill_script(SIDE).clone(),
+            witness: Witness::from_slice(&witness),
+        });
+        set_prev_ark_tx(&mut built.ark_tx, m.vout as usize, &offer.prev_tx)
+            .context("prev ark tx")?;
+    }
+    introspector_packet::add_packet_to_psbt(
+        &mut built.ark_tx,
+        &introspector_packet::Packet { entries },
+    )
+    .context("introspector packet")?;
+    for o in &orders {
+        for (&vin, c) in o.inputs.iter().zip(&o.order.coins) {
+            if let Some(prev) = &c.prev_tx {
+                set_prev_ark_tx(&mut built.ark_tx, vin, prev).context("prev ark tx")?;
+            }
+        }
+    }
+
+    // ark-core records each spend leaf as `witness_script` too, which btc-signer (the TypeScript
+    // SDK) rejects on a non-P2WSH input. The leaf is in `tap_scripts` and the taptree field.
+    for input in built.ark_tx.inputs.iter_mut().chain(
+        built
+            .checkpoint_txs
+            .iter_mut()
+            .flat_map(|c| c.inputs.iter_mut()),
+    ) {
+        input.witness_script = None;
+    }
+
+    Ok(Round {
+        id: id.into(),
+        ark_tx: built.ark_tx,
+        checkpoints: built.checkpoint_txs,
+        orders,
+        makers,
+    })
+}

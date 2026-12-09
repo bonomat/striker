@@ -6,7 +6,8 @@ Striker the server, and the harness tests the two against each other. Taker A (A
 Intents client) uses Nostr RFQ instead and is not described here; both kinds of taker can settle
 in the same transaction.
 
-Status: draft for M3. Breaking changes are fine until the Rust Striker ships.
+Status: draft. The Rust Striker (`crates/striker`) serves it for exact-in orders selling sats;
+breaking changes are fine until it ships.
 
 ## Principles
 
@@ -38,7 +39,7 @@ Status: draft for M3. Breaking changes are fine until the Rust Striker ships.
   "network": "regtest",
   "operator": { "pubkey": "…", "url": "http://localhost:7070" },
   "striker": { "pubkey": "…", "cosigner": "02…" },
-  "fee": { "bps": 10, "address": "tark1…" },
+  "fee": { "bps": 10, "sats": "500", "address": "tark1…" },
   "round": { "windowMs": 250, "signTimeoutMs": 5000 },
   "markets": [{ "base": "btc", "quote": "<asset id>", "minOrder": "10000" }]
 }
@@ -46,7 +47,8 @@ Status: draft for M3. Breaking changes are fine until the Rust Striker ships.
 
 - `striker.cosigner` is the compressed tree-signer key that resting offers pin for renewal; a
   maker checks it before resting an offer with Striker.
-- The fee is charged to takers only, in sats, as `ceil(sats notional × bps / 10 000)`.
+- The fee is charged to takers only, in sats: `sats` per order plus `ceil(sats notional × bps / 10 000)`.
+  It is paid to `address` in the round's transaction.
 
 ## 3. Book
 
@@ -168,13 +170,15 @@ its inputs of `arkTx` and its rebuilt checkpoints (SIGHASH_DEFAULT) and answers 
 }
 ```
 
-or `{ "type": "refuse", "roundId": "…", "orderId": "…", "reason": "…" }`, which cancels the order.
+or `{ "type": "refuse", "roundId": "…", "orderId": "…", "reason": "…" }`. A refusal is not
+authenticated, so it is advisory (logged); an order that does not sign is dropped at the deadline.
 
 Striker then submits to arkd, finalizes, and reports
 `{ "type": "settled", "orderId": "…", "arkTxid": "…" }`. A taker that does not sign by `deadline`
 (`round.signTimeoutMs`) is dropped; Striker rebuilds the round without it and the others sign
 the new transaction (`{ "type": "rebuilt", "roundId": "…" }`, then a new `sign`). Its order is
-cancelled and its key rate-limited. `{ "type": "expired", "orderId": "…" }` ends an order that
+cancelled (`{ "type": "error", "orderId": "…", "error": { "code": "dropped", … } }`) and its key
+rate-limited (not yet implemented). `{ "type": "expired", "orderId": "…" }` ends an order that
 found no fill before `ttlMs`.
 
 ## 6. WebSocket
@@ -205,7 +209,9 @@ for this API, each checked on arkd's indexer:
 
 ## Open
 
-- Exact-out orders and partial fills: specified, but the first harness scenarios use exact-in.
+- Exact-out orders, orders selling the asset (makers' `sellBtc` quotes) and partial fills:
+  specified, not served yet (`unsupported`); the Rust Striker fills exact-in orders for sats, whole.
+- Authenticated `refuse` (signed by the order key), so a refusal can end the round early.
 - Swap-covenant orders (DESIGN.md §5, the "pay this address" flow) get their own endpoint later.
 - Order authentication for browser wallets without raw key access (depends on the wallet
   signing API, DESIGN.md §14).

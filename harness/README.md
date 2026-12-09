@@ -3,13 +3,15 @@
 Black-box tests for Striker. The harness starts the system under test (SUT) as a process and
 reaches it only through external interfaces: the launch contract ([sut.ts](./sut.ts)), Nostr RFQ,
 and arkd with its indexer. It imports no Striker code, only the shared contract definitions in
-[contracts/](../contracts), so the same suite runs against the spike today and the Rust Striker
-and maker later.
+[contracts/](../contracts), so the same suite runs against the spike and the Rust Striker
+([crates/striker](../crates/striker)). Each suite picks its default SUT: Taker A's suites the spike
+(the Rust Striker has no Nostr solver yet), Taker B's the Rust Striker; `STRIKER_SUT` overrides
+both.
 
 ```sh
 npm run regtest -- start                  # Ark Labs' arkade-regtest, pinned; arkd ≥ v0.9.27
 (cd harness/actors/taker-a && npm ci)     # once: Taker A's own pinned dependencies
-npm run harness                           # starts strfry in Docker if no relay answers on :7777
+npm run harness                           # builds the Rust SUT; starts strfry in Docker if no relay answers on :7777
 STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 ```
 
@@ -35,7 +37,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 
 ## Scenarios
 
-| Test                                                                                                        | Status against the spike                    |
+| Test                                                                                                        | Status against the default SUT              |
 | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | **10 Taker A**                                                                                              |                                             |
 | Taker A alone: quote over Nostr, deposit, settled by arkd                                                   | passes                                      |
@@ -55,14 +57,14 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An onchain output; another cosigner; an extra cosigner; before the window                                   | refused: each at its own check              |
 | A renewal proof Striker did not sign                                                                        | refused: no signature                       |
 | An offchain spend through the renew leaf                                                                    | refused: no intent message                  |
-| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                 |                                             |
-| Taker B alone: order, the SDK checks and signs, arkd settles                                                | todo: the spike serves no API               |
-| Taker A and Taker B at once against one maker, in one transaction                                           | todo: the spike serves no API               |
-| Two makers: Taker B fills at the better price                                                               | todo: the spike serves no API               |
-| A taker that never signs is dropped; the round settles without it                                           | todo: the spike serves no API               |
+| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md; Rust Striker)                   |                                             |
+| Taker B alone: order, the SDK checks and signs, arkd settles                                                | passes                                      |
+| Taker A and Taker B at once against one maker, in one transaction                                           | todo: no Nostr solver in the Rust Striker   |
+| Two makers: Taker B fills at the better price                                                               | passes                                      |
+| A taker that never signs is dropped; the round settles without it                                           | passes                                      |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
-Next: the Rust Striker, which serves the API and turns the todo tests green. The SDK's refusals of
-a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`); end to end once the Rust
-Striker has a test flag for them.
+Next: the Nostr RFQ solver in the Rust Striker, so Taker A and Taker B settle in one transaction
+and the Taker A suites move off the spike. The SDK's refusals of a malicious Striker are tested
+offline (`sdk/ts/test/check.test.ts`); end to end once the Rust Striker has a test flag for them.

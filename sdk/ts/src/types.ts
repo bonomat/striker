@@ -14,7 +14,7 @@ export interface Info {
   network: string;
   operator: { pubkey: string; url: string };
   striker: { pubkey: string; cosigner: string };
-  fee: { bps: number; address: string };
+  fee: { bps: number; sats: string; address: string };
   round: { windowMs: number; signTimeoutMs: number };
   markets: { base: AssetRef; quote: AssetRef; minOrder: string }[];
 }
@@ -83,7 +83,7 @@ export type ServerMessage =
   | { type: 'settled'; orderId: string; arkTxid: string }
   | { type: 'rebuilt'; roundId: string }
   | { type: 'expired'; orderId: string }
-  | { type: 'error'; error: { code: string; message: string } };
+  | { type: 'error'; orderId?: string; error: { code: string; message: string } };
 
 export type ClientMessage =
   | { type: 'subscribe'; topics: string[] }
