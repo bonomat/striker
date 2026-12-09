@@ -14,9 +14,10 @@ The TypeScript PoC is archived (below). The rewrite, in order:
 
 1. **Harness** (TypeScript): a regtest stack as close to Ark Labs' own as possible, driving Striker
    only through its external interfaces (its API, Nostr RFQ, arkd and the indexer). Proven green
-   against the spike before new code exists.
+   against the spike before new code exists. Done: [harness/](./harness).
 2. **Contracts** in Arkade Language (`.ark`), compiled to artifacts that Rust and TypeScript both
-   load, checked against golden vectors.
+   load, checked against golden vectors. Done: [contracts/](./contracts) (fill, renew, owner,
+   exit) and the Rust loader in [crates/contracts](./crates/contracts).
 3. **Striker API spec**, then the **TypeScript taker SDK**.
 4. **Striker server and maker in Rust**, built against the harness.
 
@@ -28,6 +29,8 @@ npm install
 npm run regtest -- start             # arkd v0.9.27 + emulator + explorer (pinned arkade-regtest)
 npm run spike                        # covenant spike suite
 npm run check                        # types
+npm test && cargo test               # contracts: artifact, TypeScript and Rust loaders vs vectors
+npm run harness                      # black-box suite (see harness/README.md)
 ```
 
 ## History

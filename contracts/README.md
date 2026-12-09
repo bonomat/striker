@@ -9,12 +9,14 @@ implementation. Rust and TypeScript load the same compiled artifact; golden vect
 | `offer.json` | Its artifact, compiled by `arkadec` 0.2.0. Checked in; never edit by hand |
 | [loader.ts](./loader.ts) | Artifact → scripts, taproot tree, address. arkd is the only co-signer: `<OPERATOR_KEY:fn>` is arkd's key tweaked by `fn` |
 | [offer.ts](./offer.ts) | The offer's constructor values (maker, epoch, asset; Striker's renew key and window), quote encoding, quote tag and signature, fill witness |
+| [crates/contracts](../crates/contracts) | The Rust twin of `loader.ts` and `offer.ts` (`striker-contracts`), on ark-core/ark-script; embeds `offer.json` |
 | [vectors/offer.json](./vectors/offer.json) | Fixed inputs → Arkade Scripts, leaves (tree order), pkScript, address, quote digest, fill witness |
 
 ```sh
 cargo install arkade-compiler --version 0.2.0 --locked   # once: the pinned compiler
 npm run contracts   # compile offer.ark → offer.json, regenerate vectors/offer.json
 npm test            # offline: artifact matches its source; the loader reproduces the vectors
+cargo test          # offline: the Rust loader reproduces the same vectors
 ```
 
 A change to `offer.ark` changes the address of every new offer. Regenerate the artifact and the
@@ -22,6 +24,8 @@ vectors in the same commit, and review the vector diff like code.
 
 ## Checked so far
 
+- Both loaders, TypeScript and Rust, reproduce `vectors/offer.json` byte for byte: Arkade
+  Scripts, leaves, pkScript, address, quote tag and digest, signature, fill witness.
 - The loader's owner, exit and Fill leaves equal the spike's hand-built ones for the same keys and
   script, byte for byte.
 - On regtest (arkd v0.9.27), the spike's arkd offers are now built from this artifact: Ark Labs'
