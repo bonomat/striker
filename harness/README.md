@@ -21,6 +21,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [env.ts](./env.ts)                       | The regtest world: arkd version check, relay, faucet, fresh keys, a bank that issues the test asset, indexer views.                                                                                                            |
 | [sut.ts](./sut.ts)                       | The launch contract and `launch()`: config in, `wallets` → harness funds them → `ready` with the solver key and each maker's offer address.                                                                                    |
+| [actors/rfq.ts](./actors/rfq.ts)         | A bare Intents RFQ client (Nostr, NIP-44) that funds nothing itself: the test pays its deposit late, short, or with assets.                                                                                                    |
 | [actors/taker-a.ts](./actors/taker-a.ts) | Taker A: Ark Labs' Intents client (`@arkade-os/swap`, own lockfile) on its defaults, so `asset-swap-directed-nonce-v2` with arkd as co-signer. `gen-contracts.mjs` copies their deposit contract and vector into `contracts/`. |
 | [process.ts](./process.ts)               | Runs a child process that reports JSON events per line.                                                                                                                                                                        |
 | [tx.ts](./tx.ts)                         | Hand-built Arkade transactions (asset packet, covenant witnesses), submitted straight to arkd; `refusedByCovenant`.                                                                                                            |
@@ -37,34 +38,40 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 
 ## Scenarios
 
-| Test                                                                                                        | Status against the default SUT              |
-| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
-| **10 Taker A**                                                                                              |                                             |
-| Taker A alone: quote over Nostr, deposit, settled by arkd                                                   | passes                                      |
-| Two Taker A at once against one maker settle in one transaction                                             | passes                                      |
-| Two makers: Taker A is quoted the better price                                                              | passes                                      |
-| **20 Attacks** (a malicious taker holding a genuine maker quote; each refused by arkd on the maker's input) |                                             |
-| The maker's `offerAddress` is `contracts/offer.ark` for its key, epoch and asset                            | passes                                      |
-| Control: an honest fill built by the harness settles                                                        | passes                                      |
-| Underpaying the maker by one sat                                                                            | refused: price check                        |
-| A quote not signed by the maker; a maker quote for another epoch                                            | refused: `OP_CHECKSIGFROMSTACK`             |
-| An expired quote; below `min_fill`; below the floor                                                         | refused: each at its own check              |
-| The maker's change sent anywhere but the offer                                                              | refused: `OP_TUNNEL` (script not preserved) |
-| Two coins of one offer counting one change output (index pairing)                                           | refused on input 1                          |
-| **30 Renew** (the harness plays Striker; arkd is the only co-signer)                                        |                                             |
-| Striker renews an offer through a batch: same script, value and assets, later expiry                        | passes                                      |
-| Renewal with value − 1, another script, assets − 1                                                          | refused at registration: `OP_TUNNEL`        |
-| An onchain output; another cosigner; an extra cosigner; before the window                                   | refused: each at its own check              |
-| A renewal proof Striker did not sign                                                                        | refused: no signature                       |
-| An offchain spend through the renew leaf                                                                    | refused: no intent message                  |
-| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                 |                                             |
-| Taker B alone: order, the SDK checks and signs, arkd settles                                                | passes                                      |
-| Taker A and Taker B at once against one maker, in one transaction                                           | passes                                      |
-| Two makers: Taker B fills at the better price                                                               | passes                                      |
-| A taker that never signs is dropped; the round settles without it                                           | passes                                      |
+| Test                                                                                                           | Status against the default SUT              |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| **10 Taker A**                                                                                                 |                                             |
+| Taker A alone: quote over Nostr, deposit, settled by arkd                                                      | passes                                      |
+| Two Taker A at once against one maker settle in one transaction                                                | passes                                      |
+| Two makers: Taker A is quoted the better price                                                                 | passes                                      |
+| **20 Attacks** (a malicious taker holding a genuine maker quote; each refused by arkd on the maker's input)    |                                             |
+| The maker's `offerAddress` is `contracts/offer.ark` for its key, epoch and asset                               | passes                                      |
+| Control: an honest fill built by the harness settles                                                           | passes                                      |
+| Underpaying the maker by one sat                                                                               | refused: price check                        |
+| A quote not signed by the maker; a maker quote for another epoch                                               | refused: `OP_CHECKSIGFROMSTACK`             |
+| An expired quote; below `min_fill`; below the floor                                                            | refused: each at its own check              |
+| The maker's change sent anywhere but the offer                                                                 | refused: `OP_TUNNEL` (script not preserved) |
+| Two coins of one offer counting one change output (index pairing)                                              | refused on input 1                          |
+| **30 Renew** (the harness plays Striker; arkd is the only co-signer)                                           |                                             |
+| Striker renews an offer through a batch: same script, value and assets, later expiry                           | passes                                      |
+| Renewal with value − 1, another script, assets − 1                                                             | refused at registration: `OP_TUNNEL`        |
+| An onchain output; another cosigner; an extra cosigner; before the window                                      | refused: each at its own check              |
+| A renewal proof Striker did not sign                                                                           | refused: no signature                       |
+| An offchain spend through the renew leaf                                                                       | refused: no intent message                  |
+| **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                    |                                             |
+| Taker B alone: order, the SDK checks and signs, arkd settles                                                   | passes                                      |
+| Taker A and Taker B at once against one maker, in one transaction                                              | passes                                      |
+| Two makers: Taker B fills at the better price                                                                  | passes                                      |
+| A taker that never signs is dropped; the round settles without it                                              | passes                                      |
+| **50 Failures** (Taker A as a bare RFQ client, `actors/rfq.ts`, so it can misfund deposits)                    |                                             |
+| An RFQ beyond the liquidity is refused; a live quote reserves its units; control: a bare deposit settles       | passes                                      |
+| A deposit funded after `valid_until` is not filled; its reservation is released                                | passes                                      |
+| A deposit below the quote, or carrying assets, is not filled; Striker keeps serving                            | passes                                      |
+| A maker quote lapses (round held by a silent taker) before a funded deposit fills: it fails, unfilled          | passes                                      |
+| A taker double-spends its coin after signing: arkd refuses, Striker drops it and rebuilds; later rounds settle | passes                                      |
+| A maker's offer spent elsewhere leaves the book; Taker B fills and Taker A is quoted at the other maker        | passes                                      |
 
 `HARNESS_DEBUG=1` prints each refusal arkd returned (opcode and position).
 
 Next: the SDK's refusals of a malicious Striker are tested offline (`sdk/ts/test/check.test.ts`);
-end to end once the Rust Striker has a test flag for them. Unhappy Taker A paths (a deposit below
-the quote or after `valid_until`, a lapsed quote) are handled by the solver but not yet scenarios.
+end to end once the Rust Striker has a test flag for them.
