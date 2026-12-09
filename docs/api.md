@@ -179,8 +179,10 @@ Striker then submits to arkd, finalizes, and reports
 (`round.signTimeoutMs`) is dropped; Striker rebuilds the round without it and the others sign
 the new transaction (`{ "type": "rebuilt", "roundId": "…" }`, then a new `sign`). Its order is
 cancelled (`{ "type": "error", "orderId": "…", "error": { "code": "dropped", … } }`) and its key
-rate-limited (not yet implemented). `{ "type": "expired", "orderId": "…" }` ends an order that
-found no fill before `ttlMs`.
+rate-limited (not yet implemented). A coin spent elsewhere before the round settles (a double
+spend; Striker checks the indexer before each build and when arkd refuses a round) drops its order
+the same way with code `coin_spent`, and a maker's offer whose coin is gone leaves the book.
+`{ "type": "expired", "orderId": "…" }` ends an order that found no fill before `ttlMs`.
 
 ## 6. WebSocket
 
