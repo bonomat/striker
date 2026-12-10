@@ -29,6 +29,7 @@ use striker::book::Allocation;
 use striker::error::Context;
 use striker::indexer::Indexer;
 use striker::order::ValidOrder;
+use striker::renew::RenewConfig;
 use striker::round::lock;
 use striker::round::Config;
 use striker::round::Misbehave;
@@ -151,6 +152,39 @@ struct StrikerConfig {
     secret_hex: String,
     fee_sats: String,
     fee_address: String,
+    /// Striker renews offers only when the test asks for it, so no other test sees an offer leave
+    /// the book for a renewal (regtest coins may expire within the default window).
+    #[serde(default)]
+    renew: Option<RenewLaunch>,
+}
+
+/// The test's renewal settings (seconds).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenewLaunch {
+    window_secs: String,
+    #[serde(default)]
+    reserve_secs: Option<String>,
+}
+
+impl RenewLaunch {
+    fn config(r: Option<&Self>) -> Result<RenewConfig> {
+        let mut c = RenewConfig {
+            // Fast enough for a test to see the offer leave the book and come back.
+            poll: Duration::from_secs(1),
+            ..RenewConfig::default()
+        };
+        let Some(r) = r else {
+            c.enabled = false;
+            return Ok(c);
+        };
+        c.window_secs = i64::try_from(amount(&r.window_secs, "renew.windowSecs")?)
+            .context("renew.windowSecs")?;
+        if let Some(s) = &r.reserve_secs {
+            c.reserve = Duration::from_secs(amount(s, "renew.reserveSecs")?);
+        }
+        Ok(c)
+    }
 }
 
 #[derive(Deserialize)]
@@ -235,6 +269,7 @@ async fn run() -> Result<()> {
             window: Duration::from_secs(2),
             sign_timeout: Duration::from_secs(5),
             min_order: 10_000,
+            renew: RenewLaunch::config(cfg.striker.renew.as_ref())?,
             misbehave: cfg.malicious.map(|mode| -> Box<dyn Misbehave> {
                 Box::new(Misbehaviour {
                     mode,
@@ -265,6 +300,7 @@ async fn run() -> Result<()> {
     tokio::spawn(striker.clone().run(replies_rx));
     tokio::spawn(striker.clone().watch(Duration::from_millis(250)));
     tokio::spawn(striker.clone().serve_rfq(cfg.relays.clone()));
+    tokio::spawn(striker.clone().renew_offers());
 
     // Makers are `striker-maker` processes resting their offers through the API.
     let dir = std::env::temp_dir().join(format!("striker-sut-{}", std::process::id()));

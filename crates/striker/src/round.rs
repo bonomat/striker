@@ -42,6 +42,7 @@ use bitcoin::key::TweakedPublicKey;
 use bitcoin::psbt::Psbt;
 use bitcoin::Amount;
 use bitcoin::OutPoint;
+use bitcoin::ScriptBuf;
 use bitcoin::Transaction;
 use bitcoin::Txid;
 use bitcoin::Witness;
@@ -67,6 +68,7 @@ pub struct Config {
     pub window: Duration,
     pub sign_timeout: Duration,
     pub min_order: u64,
+    pub renew: crate::renew::RenewConfig,
     /// Test-only: deliberately bad rounds (the harness SUT's `malicious` flag).
     #[cfg(feature = "misbehave")]
     pub misbehave: Option<Box<dyn Misbehave>>,
@@ -105,6 +107,14 @@ pub struct State {
     pub pending_sign: HashMap<String, String>,
     /// Intents RFQs by `rfq_id`.
     pub swaps: HashMap<String, Swap>,
+    /// Scripts of the offers in the round being built, signed or settled: not renewed meanwhile.
+    pub round_offers: HashSet<ScriptBuf>,
+    /// The latest renewal per offer, by the offer's script.
+    pub renewals: HashMap<ScriptBuf, crate::renew::Renewal>,
+    /// How long a fresh batch's coins live (seconds), learned from a renewal.
+    pub vtxo_lifetime: Option<u64>,
+    /// Renewal problems already logged, per coin.
+    pub reported: HashSet<(OutPoint, String)>,
 }
 
 pub struct OrderEntry {
@@ -183,7 +193,7 @@ impl Striker {
             offers: st
                 .offers
                 .iter()
-                .filter(|o| asset.is_none_or(|a| &o.asset == a))
+                .filter(|o| !o.renewing && asset.is_none_or(|a| &o.asset == a))
                 .map(RestingOffer::wire)
                 .collect(),
         }
@@ -305,10 +315,13 @@ impl Striker {
             let (SwapState::Funded, Some(coin)) = (s.state, &s.coin) else {
                 continue;
             };
-            let live = st
-                .offers
-                .get(s.allocation.offer)
-                .is_some_and(|o| o.quote.expiry > now_secs + crate::book::EXPIRY_MARGIN_SECS);
+            let offer = st.offers.get(s.allocation.offer);
+            // Its offer's coin is held by a renewal intent: the deposit waits for the batch.
+            if offer.is_some_and(|o| o.renewing) {
+                continue;
+            }
+            let live =
+                offer.is_some_and(|o| o.quote.expiry > now_secs + crate::book::EXPIRY_MARGIN_SECS);
             if !live {
                 expired.push(s.rfq_id.clone());
                 continue;
@@ -342,7 +355,12 @@ impl Striker {
             .zip(&reserved)
             .map(|(o, r)| {
                 let mut l = o.liquidity();
-                l.units = l.units.saturating_sub(*r);
+                // An offer under renewal fills nothing until its batch ends.
+                l.units = if o.renewing {
+                    0
+                } else {
+                    l.units.saturating_sub(*r)
+                };
                 l
             })
             .collect();
@@ -394,6 +412,12 @@ impl Striker {
                 return Err(e);
             }
         };
+        st.round_offers = round
+            .makers
+            .iter()
+            .filter_map(|m| st.offers.get(m.offer))
+            .map(|o| o.offer.instance.script_pubkey())
+            .collect();
         for o in &round.orders {
             if let Some(e) = st.orders.get_mut(&o.order.id) {
                 e.in_round = true;
@@ -511,6 +535,7 @@ impl Striker {
     /// Ends the dropped orders; the others go back to the front of the queue for the rebuild.
     fn rebuild(&self, round: &Round, dropped: &[(String, String)]) {
         let mut st = lock(&self.state);
+        st.round_offers.clear();
         for (id, why) in dropped {
             self.log(format!("{}: dropping {id}: {why}", round.id));
             self.end_order(&mut st, id, api_error(id, "dropped", why.clone()));
@@ -560,7 +585,8 @@ impl Striker {
                         .filter(|s| matches!(s.state, SwapState::Funded | SwapState::Filling))
                         .filter_map(|s| s.coin.as_ref().map(|c| c.outpoint)),
                 )
-                .chain(st.offers.iter().map(|o| o.coin))
+                // A renewal spends its offer's coin itself; it settles the offer's fate.
+                .chain(st.offers.iter().filter(|o| !o.renewing).map(|o| o.coin))
                 .collect()
         };
         if outpoints.is_empty() {
@@ -610,7 +636,7 @@ impl Striker {
         // Highest index first: removing an offer shifts the ones after it.
         let offers: Vec<usize> = (0..st.offers.len())
             .rev()
-            .filter(|&i| gone.contains(&st.offers[i].coin))
+            .filter(|&i| !st.offers[i].renewing && gone.contains(&st.offers[i].coin))
             .collect();
         for i in offers {
             self.remove_offer(&mut st, i);
@@ -655,6 +681,7 @@ impl Striker {
         )
         .await?;
         let mut st = lock(&self.state);
+        st.round_offers.clear();
         self.log(format!(
             "{}: settled {} order(s) and {} deposit(s) in {txid}",
             round.id,
@@ -674,6 +701,8 @@ impl Striker {
                 o.sats = m.sats;
                 o.units = m.units;
                 o.prev_tx = prev_tx.clone();
+                // The change inherits its inputs' earliest expiry: looked up again.
+                o.expires_at = None;
                 assets.insert(o.asset);
             }
         }
@@ -697,6 +726,7 @@ impl Striker {
     /// deposits fail (the clients reclaim them).
     fn fail(&self, round: &Round, e: &crate::Error) {
         let mut st = lock(&self.state);
+        st.round_offers.clear();
         for d in &round.deposits {
             if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
                 s.set(

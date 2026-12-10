@@ -71,6 +71,7 @@ fn verify(sub: &wire::OfferSubmission, striker: &Keypair) -> Result<(), &'static
     verify_submission(
         sub,
         &striker.public_key(),
+        striker_common::RENEW_WINDOW,
         operator(),
         Network::Regtest,
         NOW,
@@ -85,6 +86,7 @@ fn accepts_a_maker_signed_quote_on_strikers_terms() {
     let v = verify_submission(
         &submission(&maker, &striker, NOW + 600),
         &striker.public_key(),
+        striker_common::RENEW_WINDOW,
         operator(),
         Network::Regtest,
         NOW,

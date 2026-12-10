@@ -32,6 +32,10 @@ pub struct RestingOffer {
     pub units: u64,
     /// The transaction that created `coin` (for the `prevarktx` PSBT field).
     pub prev_tx: Transaction,
+    /// When `coin` expires (unix seconds), once Striker has looked it up.
+    pub expires_at: Option<u64>,
+    /// A renewal intent holds `coin`: out of matching, RFQ pricing and the published book.
+    pub renewing: bool,
 }
 
 impl RestingOffer {

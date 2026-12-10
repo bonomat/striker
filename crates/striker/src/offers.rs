@@ -24,7 +24,6 @@ use bitcoin::Network;
 use bitcoin::OutPoint;
 use bitcoin::XOnlyPublicKey;
 use std::str::FromStr;
-use striker_common::RENEW_WINDOW;
 use striker_contracts::offer::encode_quote;
 use striker_contracts::offer::quote_digest;
 use striker_contracts::offer::Offer;
@@ -48,11 +47,13 @@ pub struct VerifiedOffer {
     pub signature: schnorr::Signature,
 }
 
-/// Checks a submission against Striker's own terms (its renew key and window, the operator) and
-/// the maker's quote signature. `now_secs`: the quote must outlive the matching margin.
+/// Checks a submission against Striker's own terms (its renew key and `renew_window`, the
+/// operator) and the maker's quote signature. `now_secs`: the quote must outlive the matching
+/// margin.
 pub fn verify_submission(
     sub: &wire::OfferSubmission,
     striker: &PublicKey,
+    renew_window: i64,
     operator: Operator,
     network: Network,
     now_secs: u64,
@@ -65,8 +66,8 @@ pub fn verify_submission(
     if &renew_striker != striker {
         return Err(invalid("renew.striker is not this Striker's cosigner key"));
     }
-    if sub.renew.window != RENEW_WINDOW.to_string() {
-        return Err(invalid(format!("renew.window must be {RENEW_WINDOW}")));
+    if sub.renew.window != renew_window.to_string() {
+        return Err(invalid(format!("renew.window must be {renew_window}")));
     }
     // The maker's cap on what a renewal may pay arkd; the covenant enforces it, Striker only
     // needs it to derive the address.
@@ -121,7 +122,7 @@ pub fn verify_submission(
         terms,
         RenewTerms {
             striker: *striker,
-            renew_window: RENEW_WINDOW,
+            renew_window,
             max_fee,
         },
         operator,
@@ -152,6 +153,7 @@ impl Striker {
         let v = verify_submission(
             sub,
             &self.keypair.public_key(),
+            self.config.renew.window_secs,
             operator,
             self.info.network,
             ark::now_ms() / 1000,
@@ -167,6 +169,11 @@ impl Striker {
                 .iter_mut()
                 .find(|o| o.offer.instance.script_pubkey() == script)
             {
+                // The same quote again (e.g. a maker that missed its offer in the book while it
+                // was being renewed): nothing changes.
+                if v.signature == o.signature {
+                    return Ok((false, o.wire()));
+                }
                 if v.quote.expiry <= o.quote.expiry {
                     return Err(reject(
                         409,
@@ -219,6 +226,8 @@ impl Striker {
             sats: coin.amount.to_sat(),
             units: units_of(&coin.assets, &v.asset),
             prev_tx,
+            expires_at: u64::try_from(coin.expires_at).ok().filter(|e| *e > 0),
+            renewing: false,
         };
         let out = resting.wire();
         let mut st = lock(&self.state);
@@ -245,7 +254,7 @@ impl Striker {
     pub(crate) fn publish_book(&self, offers: &[RestingOffer], asset: &AssetId) {
         let offers = offers
             .iter()
-            .filter(|o| &o.asset == asset)
+            .filter(|o| !o.renewing && &o.asset == asset)
             .map(RestingOffer::wire)
             .collect();
         self.hub
