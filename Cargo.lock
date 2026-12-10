@@ -1985,6 +1985,7 @@ dependencies = [
  "chacha20",
  "futures",
  "hex",
+ "secp256k1 0.33.1",
  "serde",
  "serde_json",
  "striker-common",

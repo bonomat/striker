@@ -5,6 +5,7 @@
 //! - [`book`]: resting offers and matching (best rate first, fee included).
 //! - [`round`]: building, collecting signatures for, and settling one round.
 //! - [`api`]: the HTTP + WebSocket API (axum); makers rest offers through it ([`offers`]).
+//! - [`renew`]: renews resting offer coins before they expire, through arkd batches.
 //! - [`rfq`]: the Arkade Intents solver (Taker A) over Nostr ([`nostr`]); funded deposits join the
 //!   same rounds.
 //!
@@ -17,6 +18,7 @@ pub mod canonical;
 pub mod nostr;
 pub mod offers;
 pub mod order;
+pub mod renew;
 pub mod rfq;
 pub mod round;
 
