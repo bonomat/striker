@@ -14,4 +14,5 @@
 //! in its window.
 
 pub mod driver;
+pub mod planner;
 pub mod tree;
