@@ -55,11 +55,11 @@ can pay arkd. arkd's intent fee program charges nothing for inputs near expiry t
 mainnet and regtest), but the operator can change it at runtime; with `maxFee` (the maker's
 choice per offer, 1000 sats by default, as in Ark Labs' `DelegatedVtxo`) offers stay renewable if
 it does. The renew function is `requireRenewal` inlined with the value flag off and this cap
-added: up to the cosigner checks, the same script as `DelegatedVtxo`'s `renew`. The cap is the
-maker's trust in Striker: only Striker can register a renewal (its key is in the leaf), and nothing
-stops it from adding an output of its own to the intent and keeping up to `maxFee` sats per
-renewal instead of paying them to arkd (the spike's variant pinned the proof's output count, which
-rules out renewing several offers in one intent). `cosigner` pins Striker's tree-signer key as the batch's only cosigner, so the renewed tree is signed by arkd and Striker
+added, as Ark Labs' `DelegatedVtxo` `renew` does. Unlike theirs, it also pins the proof to exactly
+two outputs, the renewed coin and the extension packet: only Striker can register a renewal (its
+key is in the leaf), and without the pin it could add an output of its own and keep up to `maxFee`
+sats per renewal instead of paying them to arkd. The cost is one offer per renewal intent; many
+intents still share a batch. `cosigner` pins Striker's tree-signer key as the batch's only cosigner, so the renewed tree is signed by arkd and Striker
 alone. Quotes are bound to maker, epoch, asset and side, not to the Striker key or window: the
 epoch is the maker's explicit nonce, and bumping it is how a maker voids every earlier quote.
 

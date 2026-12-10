@@ -70,6 +70,9 @@ contract Offer(
     require(checkTime(this.expiry - renewWindow), "renewal window");
     require(tx.proof.field("type") == "register", "batch registration only");
     require(tx.proof.field("onchain_output_indexes") == "[]", "no onchain output");
+    // Exactly the renewed coin and the extension packet: no output of Striker's own, so the
+    // `maxFee` slack can only go to arkd as fee. One offer per renewal intent.
+    require(tx.outputs.length == 2, "renewed coin and packet only");
     int renewed = this.activeInputIndex - 1;
     require(tx.outputs[renewed].value + maxFee >= tx.input.current.value, "fee within maxFee");
     require(this.tunnel(renewed, {script: true, value: false, assets: true}), "renewed output");

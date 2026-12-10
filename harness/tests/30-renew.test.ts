@@ -76,6 +76,8 @@ interface Renewal {
   output?: { script?: Uint8Array; amount?: bigint; units?: bigint };
   cosigners?: string[];
   onchain?: number[];
+  /** An extra proof output, e.g. Striker paying itself out of the fee slack. */
+  extra?: { script: Uint8Array; amount: bigint };
   /** Whether Striker signs the proof (default: yes). */
   signed?: boolean;
 }
@@ -119,6 +121,7 @@ async function renewal(offer: OfferContract, coin: VirtualCoin, r: Renewal = {})
     [
       { script: r.output?.script ?? offer.tree.pkScript, amount: r.output?.amount ?? BigInt(coin.value) },
       Extension.create(packets).txOut(),
+      ...(r.extra ? [r.extra] : []),
     ],
   );
   const proof = r.signed === false ? unsigned : await striker.sign(unsigned);
@@ -175,16 +178,25 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
   const at = (what: string) => new RegExp(`input 1: failed to execute arkade script: .*${what}`);
   const cases: [string, Renewal, RegExp][] = [
     // One sat more than the offer lets a renewal pay arkd: refused at the value check.
-    ['value - (maxFee + 1)', { output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }, at('OP_VERIFY position=66')],
+    ['value - (maxFee + 1)', { output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }, at('OP_VERIFY position=69')],
     [
       'to another script',
       { output: { script: offerWith(86_400n).tree.pkScript } },
       at('OP_TUNNEL .*does not preserve source script'),
     ],
     ['assets - 1', { output: { units: UNITS - 1n } }, at('OP_TUNNEL .*does not preserve source assets')],
+    // Striker keeping part of the fee slack in an output of its own, within maxFee.
+    [
+      'an extra output for Striker',
+      {
+        output: { amount: BigInt(coin.value) - 500n },
+        extra: { script: offerWith(86_400n).tree.pkScript, amount: 500n },
+      },
+      at('OP_NUMEQUALVERIFY position=56'),
+    ],
     ['an onchain output', { onchain: [0] }, at('OP_EQUALVERIFY position=53')],
-    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=164')],
-    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_NOT position=191')],
+    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=167')],
+    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_NOT position=194')],
     // The proof's message input spends the same leaf, which needs Striker's key: nobody else can
     // register a renewal and so lock the offer out of fills until the batch ends.
     ['not signed by Striker', { signed: false }, /input 0 has no tapscript signatures/],

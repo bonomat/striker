@@ -135,13 +135,13 @@ funds new dust, and proceeds can immediately back offers on the other side.
 
 **Leaves**
 
-| Leaf           | Spend condition                                                                                                                                                                                             |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Fill `sellBtc` | The maker sells BTC for the asset. Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                                                 |
-| Fill `buyBtc`  | The maker buys BTC with the asset. Same checks                                                                                                                                                              |
-| Owner          | Maker key: withdraw, re-price, epoch bump                                                                                                                                                                   |
-| Renew          | Striker only (`[striker, arkd, emulator]`): batch registration only, script and assets preserved, value less at most `maxFee`. Proven on a separate test covenant; the prototype adds it to the offer tree. |
-| Exit (L1)      | Maker key + CSV                                                                                                                                                                                             |
+| Leaf           | Spend condition                                                                                                                                                                                                                    |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fill `sellBtc` | The maker sells BTC for the asset. Valid quote for this side (signature over the side's tag, expiry) + the fill rules below                                                                                                        |
+| Fill `buyBtc`  | The maker buys BTC with the asset. Same checks                                                                                                                                                                                     |
+| Owner          | Maker key: withdraw, re-price, epoch bump                                                                                                                                                                                          |
+| Renew          | Striker only (`[striker, arkd, emulator]`): batch registration only, script and assets preserved, value less at most `maxFee`, no other proof output. Proven on a separate test covenant; the prototype adds it to the offer tree. |
+| Exit (L1)      | Maker key + CSV                                                                                                                                                                                                                    |
 
 **Fill rules** for maker input `i`, change at its paired output (fixed index pairing, so two
 makers can never count one output):
@@ -309,10 +309,9 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
   checks `OP_TUNNEL` flags 5 (script and assets) plus `out.value + maxFee ≥ in.value`, the same
   as Ark Labs' `DelegatedVtxo` executor contract. Striker pays arkd's fee from the coin, up to
   the cap. On regtest arkd takes a renewal's shortfall as fee even when its program asks for
-  less (`harness/tests/30-renew`). Trust: only Striker can register a renewal, and it could add
-  an output of its own and keep up to `maxFee` per renewal; the spike's variant also pinned
-  exactly two proof outputs to rule that out, which would forbid renewing several offers in one
-  intent.
+  less (`harness/tests/30-renew`). Only Striker can register a renewal, so the renew function
+  also pins exactly two proof outputs (the renewed coin and the extension packet): Striker cannot
+  add an output of its own and keep the slack. One offer per renewal intent; intents share batches.
 
 ## 9. Fees
 
