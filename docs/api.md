@@ -40,7 +40,7 @@ breaking changes are fine until it ships. Makers (`crates/maker`) rest their off
   "version": "1",
   "network": "regtest",
   "operator": { "pubkey": "…", "url": "http://localhost:7070" },
-  "striker": { "pubkey": "…", "cosigner": "02…" },
+  "striker": { "pubkey": "…", "cosigner": "02…", "renewWindow": "43200" },
   "fee": { "bps": 10, "sats": "500", "address": "tark1…" },
   "round": { "windowMs": 2000, "signTimeoutMs": 5000 },
   "markets": [{ "base": "btc", "quote": "<asset id>", "minOrder": "10000" }]
@@ -49,6 +49,8 @@ breaking changes are fine until it ships. Makers (`crates/maker`) rest their off
 
 - `striker.cosigner` is the compressed tree-signer key that resting offers pin for renewal; a
   maker checks it before resting an offer with Striker.
+- `striker.renewWindow` is the renew window, in seconds, that this Striker renews within and
+  books offers with (`renew.window`, §3.1).
 - The fee is charged to takers only, in sats: `sats` per order plus `ceil(sats notional × bps / 10 000)`.
   It is paid to `address` in the round's transaction.
 
@@ -83,7 +85,9 @@ breaking changes are fine until it ships. Makers (`crates/maker`) rest their off
 
 Everything needed to check an offer independently: the offer's address is
 `contracts/offer.ark` instantiated with `maker`, `epoch`, `asset` and `renew` under the operator
-key, and `coin` is visible on arkd's indexer at that address. The same data streams over the
+key, and `coin` is visible on arkd's indexer at that address. While Striker renews an offer's coin
+(DESIGN.md §8) the offer is out of the book; it comes back on the renewed coin with the same
+quotes, or on the old coin if the renewal fails. The same data streams over the
 WebSocket (§6, topic `book`) so clients can keep the top of the book locally.
 
 ### 3.1 Resting an offer (makers)
@@ -115,8 +119,8 @@ replaces its quote:
 - **Authenticated by the quote:** the signature must verify under `maker` for these terms
   (DESIGN.md §3, tag `striker/quote/v2`), and `message` must encode the quote's fields. Nobody
   else can rest or re-quote a maker's offer.
-- `renew.striker` must be this Striker's `cosigner` (§2) and `renew.window` `43200`: Striker
-  only books offers it can renew.
+- `renew.striker` must be this Striker's `cosigner` and `renew.window` its `renewWindow` (§2,
+  `43200` by default): Striker only books offers it can renew.
 - `renew.maxFee` is the maker's cap, in sats, on what a renewal may take from the offer's coin as
   arkd's intent fee (at most 2 100 000 000 000 000). It is a constructor value of the covenant, so
   it is part of the address; the renew function refuses a renewed coin worth less than the input
@@ -134,7 +138,9 @@ replaces its quote:
   Errors: `invalid_offer`, `unsupported`, `quote_expired`, `unauthorized`, `unknown_coin`,
   `stale_quote`.
 - Striker keeps offers in memory: after a restart its book is empty until makers submit again.
-  The maker (`crates/maker`) re-submits whenever its offer is missing from `GET /v1/book`.
+  The maker (`crates/maker`) re-submits whenever its offer is missing from `GET /v1/book`. An
+  offer under renewal is missing too; re-submitting the quote it already rests with returns `200`
+  and changes nothing.
 
 ## 4. Orders
 

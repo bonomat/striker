@@ -62,6 +62,10 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | An onchain output; another cosigner; an extra cosigner; before the window                                      | refused: each at its own check              |
 | A renewal proof Striker did not sign                                                                           | refused: no signature                       |
 | An offchain spend through the renew leaf                                                                       | refused: no intent message                  |
+| **35 Striker renews** (the SUT renews by itself, its window opened to a week; outcomes on the indexer)         |                                             |
+| Striker renews a resting offer: new outpoint, same script and assets, value − fee (0 on regtest), later expiry | passes                                      |
+| The renewed coin stays fillable: the book shows it and Taker B's fill spends it                                | passes                                      |
+| An order placed while the offer renews (out of the book) fills after the renewal, on the renewed coin          | passes                                      |
 | **40 Taker B** (the TypeScript taker SDK over the Striker API, docs/api.md)                                    |                                             |
 | Taker B alone: order, the SDK checks and signs, arkd settles                                                   | passes                                      |
 | Taker A and Taker B at once against one maker, in one transaction                                              | passes                                      |

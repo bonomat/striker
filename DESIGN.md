@@ -312,6 +312,29 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
   less (`harness/tests/30-renew`). Only Striker can register a renewal, so the renew function
   also pins exactly two proof outputs (the renewed coin and the extension packet): Striker cannot
   add an output of its own and keep the slack. One offer per renewal intent; intents share batches.
+- **Striker's renewal (`crates/striker/src/renew`).** A planner, run every few seconds, picks
+  offers whose coin is inside the window (eligible from expiry − `renewWindow`, deadline at
+  expiry − a reserve, 15 min by default), skips those in a round being built or signed and those a
+  renewal would not extend by at least an hour (the window can exceed a VTXO's whole life, as on
+  regtest), and starts the most urgent first, up to a cap on concurrent intents. Coins past their
+  deadline are reported, and still renewed while unexpired. An offer under renewal leaves matching,
+  RFQ liquidity and the published book, and no round starts with it; on success it rests on the
+  renewed coin with the same quotes, on failure it goes back on the old coin if unspent and is
+  retried. The batch driver (ark-core + ark-grpc) subscribes to the event stream before
+  registering, joins only batches that list its intent, checks the vtxo tree against the expected
+  output (one input per node, sums, Striker among the cosigners, each node locked to the cosigners'
+  MuSig2 key with arkd's sweep leaf, the renewed coin's script, value and assets in a leaf) before
+  co-signing, checks the commitment and connectors before forfeiting, then waits for the batch to
+  finalize. State is in memory, one record per offer (state, intent id, deadline); after a restart
+  Striker renews again. A renewal whose outcome is unknown (the batch ended without a final event
+  after forfeits) is resolved from the indexer: the offer follows the old coin if it was spent.
+- **The renew leaf accepts only `register` proofs.** arkd verifies the intent's scripts for
+  `EstimateIntentFee` and `DeleteIntent` proofs too, and those carry another `type`, so the covenant
+  refuses them (read from arkd v0.9.27's `verifyAndSignIntentProof`; no test exercises it, since
+  the driver never sends such a proof for an offer coin). Striker therefore registers with fee 0 and, when arkd refuses with
+  `INTENT_INSUFFICIENT_FEE … min expected N`, checks N against `maxFee` (refusing loudly above
+  it) and registers again paying N; the renewed output is exactly value − fee. Deleting a
+  registered intent that failed is best effort; arkd drops an unconfirmed intent at its next batch.
 
 ## 9. Fees
 

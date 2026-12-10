@@ -66,3 +66,8 @@ epoch is the maker's explicit nonce, and bumping it is how a maker voids every e
 The renew leaf assumes arkd's intent proof layout: proof input 0 is the BIP322 message input and
 `onchain_output_indexes` is serialized as `[]`. An arkd upgrade must re-run
 `harness/tests/30-renew.test.ts`.
+
+Because the leaf requires `type == "register"`, an offer coin cannot be in an `estimate-intent-fee`
+or `delete` proof, which arkd also script-checks: Striker learns arkd's fee from the registration
+refusal instead (DESIGN.md §8). Allowing those two types too would let Striker ask arkd for the fee
+first and delete a failed intent at once; it would change the offer's address.

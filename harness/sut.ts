@@ -46,7 +46,19 @@ export interface LaunchConfig {
   arkUrl: string;
   esploraUrl: string;
   relays: string[];
-  striker: { secretHex: string; feeSats: string; feeAddress: string };
+  striker: {
+    secretHex: string;
+    feeSats: string;
+    feeAddress: string;
+    /**
+     * Optional: Striker renews resting offers by itself, with this renew window (the offers'
+     * `renewWindow`) and deadline reserve, in seconds. Without it the SUT does not renew, so no
+     * other test sees an offer leave the book for a renewal (regtest coins can expire within the
+     * production window). Regtest coins expire about a day out: a window of days puts every
+     * offer coin in its window at once.
+     */
+    renew?: { windowSecs: string; reserveSecs?: string };
+  };
   makers: MakerConfig[];
   /**
    * Test-only: a malicious Striker. It builds its first round with an order so that the first
@@ -84,6 +96,7 @@ export async function launch(
     label?: string;
     malicious?: Malicious;
     strikerSecretHex?: string;
+    renew?: { windowSecs: bigint; reserveSecs?: bigint };
   },
 ) {
   const config: LaunchConfig = {
@@ -94,6 +107,14 @@ export async function launch(
       secretHex: opts.strikerSecretHex ?? hex(freshSecret()),
       feeSats: String(opts.feeSats ?? 500n),
       feeAddress: opts.feeAddress,
+      ...(opts.renew
+        ? {
+          renew: {
+            windowSecs: String(opts.renew.windowSecs),
+            ...(opts.renew.reserveSecs === undefined ? {} : { reserveSecs: String(opts.renew.reserveSecs) }),
+          },
+        }
+        : {}),
     },
     makers: makers.map(m => ({
       secretHex: hex(freshSecret()),
