@@ -67,7 +67,8 @@ The renew leaf assumes arkd's intent proof layout: proof input 0 is the BIP322 m
 `onchain_output_indexes` is serialized as `[]`. An arkd upgrade must re-run
 `harness/tests/30-renew.test.ts`.
 
-Because the leaf requires `type == "register"`, an offer coin cannot be in an `estimate-intent-fee`
-or `delete` proof, which arkd also script-checks: Striker learns arkd's fee from the registration
-refusal instead (DESIGN.md §8). Allowing those two types too would let Striker ask arkd for the fee
-first and delete a failed intent at once; it would change the offer's address.
+arkd script-checks `estimate-intent-fee` and `delete` proofs as well as registrations, so `renew`
+admits all three: an estimate gets every renewal check (it carries the registration's fields), and
+a `delete` (only Striker can sign the leaf) must have just one zero-value output, the packet
+carrying the script. Striker asks arkd for the fee before registering and withdraws a renewal that
+failed (`harness/tests/30-renew.test.ts`).

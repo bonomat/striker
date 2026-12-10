@@ -328,13 +328,13 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
   finalize. State is in memory, one record per offer (state, intent id, deadline); after a restart
   Striker renews again. A renewal whose outcome is unknown (the batch ended without a final event
   after forfeits) is resolved from the indexer: the offer follows the old coin if it was spent.
-- **The renew leaf accepts only `register` proofs.** arkd verifies the intent's scripts for
-  `EstimateIntentFee` and `DeleteIntent` proofs too, and those carry another `type`, so the covenant
-  refuses them (read from arkd v0.9.27's `verifyAndSignIntentProof`; no test exercises it, since
-  the driver never sends such a proof for an offer coin). Striker therefore registers with fee 0 and, when arkd refuses with
-  `INTENT_INSUFFICIENT_FEE … min expected N`, checks N against `maxFee` (refusing loudly above
-  it) and registers again paying N; the renewed output is exactly value − fee. Deleting a
-  registered intent that failed is best effort; arkd drops an unconfirmed intent at its next batch.
+- **The renew leaf admits fee estimates and deletions too.** arkd runs the intent's scripts for
+  `EstimateIntentFee` and `DeleteIntent` proofs as well (a `register`-only leaf refused a delete
+  at its type check on regtest). `renew` therefore admits `estimate-intent-fee` (with every renewal
+  check) and `delete` (one zero-value output, the script packet; only Striker can sign the leaf).
+  Striker asks arkd for the fee first, checks it against `maxFee` (refusing loudly above it), and
+  registers paying exactly that; should arkd still refuse with `INTENT_INSUFFICIENT_FEE … min expected N` (its clock moved on), it pays N within `maxFee`. A renewal that fails before the
+  forfeits go out is deleted.
 
 ## 9. Fees
 

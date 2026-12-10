@@ -56,6 +56,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | **30 Renew** (the harness plays Striker; arkd is the only co-signer)                                           |                                             |
 | Striker renews an offer through a batch: same script, value and assets, later expiry                           | passes                                      |
 | A renewal that pays arkd `maxFee` sats (renewed output that much short): same script and assets, later expiry  | passes                                      |
+| Striker asks arkd for the renewal fee and deletes a registered renewal; an unsigned deletion is refused        | passes                                      |
 | Renewal with an extra output for Striker, within `maxFee`                                                      | refused at registration: two outputs only   |
 | Renewal paying `maxFee` + 1                                                                                    | refused at registration: the value check    |
 | Renewal to another script, assets − 1                                                                          | refused at registration: `OP_TUNNEL`        |

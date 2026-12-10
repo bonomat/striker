@@ -78,6 +78,11 @@ interface Renewal {
   onchain?: number[];
   /** An extra proof output, e.g. Striker paying itself out of the fee slack. */
   extra?: { script: Uint8Array; amount: bigint };
+  /**
+   * `estimate`: the same fields under arkd's `estimate-intent-fee` type (the SDK cannot encode it).
+   * `delete`: a deletion, whose only output is the packet carrying the renew script.
+   */
+  kind?: 'estimate' | 'delete';
   /** Whether Striker signs the proof (default: yes). */
   signed?: boolean;
 }
@@ -115,17 +120,22 @@ async function renewal(offer: OfferContract, coin: VirtualCoin, r: Renewal = {})
     ]),
     EmulatorPacket.create([{ vin: 1, script: offer.renew, witness: RawWitness.encode([]) }]),
   ];
-  const unsigned = Proof.create(
-    message,
-    [input],
-    [
+  // The canonical message text the proof commits to (field order as the SDK encodes `register`).
+  const text = r.kind === 'delete'
+    ? JSON.stringify({ type: 'delete', expire_at: 0 })
+    : r.kind === 'estimate'
+    ? Proof.encodeMessage(message).replace('"type":"register"', '"type":"estimate-intent-fee"')
+    : Proof.encodeMessage(message);
+  const outputs = r.kind === 'delete'
+    ? [Extension.create([packets[1]!]).txOut()]
+    : [
       { script: r.output?.script ?? offer.tree.pkScript, amount: r.output?.amount ?? BigInt(coin.value) },
       Extension.create(packets).txOut(),
       ...(r.extra ? [r.extra] : []),
-    ],
-  );
+    ];
+  const unsigned = Proof.create(text, [input], outputs);
   const proof = r.signed === false ? unsigned : await striker.sign(unsigned);
-  return { input, message, proof: b64(proof.toPSBT()) };
+  return { input, message, text, proof: b64(proof.toPSBT()) };
 }
 
 /** Registers the renewal and drives the batch as Striker; resolves with the commitment txid. */
@@ -178,7 +188,7 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
   const at = (what: string) => new RegExp(`input 1: failed to execute arkade script: .*${what}`);
   const cases: [string, Renewal, RegExp][] = [
     // One sat more than the offer lets a renewal pay arkd: refused at the value check.
-    ['value - (maxFee + 1)', { output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }, at('OP_VERIFY position=69')],
+    ['value - (maxFee + 1)', { output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }, at('OP_VERIFY position=119')],
     [
       'to another script',
       { output: { script: offerWith(86_400n).tree.pkScript } },
@@ -192,11 +202,11 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
         output: { amount: BigInt(coin.value) - 500n },
         extra: { script: offerWith(86_400n).tree.pkScript, amount: 500n },
       },
-      at('OP_NUMEQUALVERIFY position=56'),
+      at('OP_NUMEQUALVERIFY position=106'),
     ],
-    ['an onchain output', { onchain: [0] }, at('OP_EQUALVERIFY position=53')],
-    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=167')],
-    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_NOT position=194')],
+    ['an onchain output', { onchain: [0] }, at('OP_EQUALVERIFY position=103')],
+    ['another cosigner', { cosigners: [other] }, at('OP_EQUALVERIFY position=217')],
+    ['an extra cosigner', { cosigners: [offer.cosigner, other] }, at('OP_VERIFY position=245')],
     // The proof's message input spends the same leaf, which needs Striker's key: nobody else can
     // register a renewal and so lock the offer out of fills until the batch ends.
     ['not signed by Striker', { signed: false }, /input 0 has no tapscript signatures/],
@@ -210,7 +220,7 @@ test('renew: misuse is refused when the intent is registered', { timeout: 300_00
   const earlyCoin = await rest(early);
   t.diagnostic(
     `window not open: ${
-      (await refusedAtRegistration(await renewal(early, earlyCoin), at('OP_VERIFY position=6'))).slice(0, 160)
+      (await refusedAtRegistration(await renewal(early, earlyCoin), at('OP_VERIFY position=73'))).slice(0, 160)
     }`,
   );
 });
@@ -231,7 +241,7 @@ test('renew: the renew leaf cannot move the coin offchain', { timeout: 120_000 }
     [{ script: offer.tree.pkScript, amount: BigInt(coin.value), assets: [{ assetId: usd.assetId, amount: UNITS }] }],
   );
   // Outside an intent proof there is no intent message: the first intent check (`type`) fails.
-  await refusedByCovenant(() => submit(env, built), 0, /OP_VERIFY position=14/);
+  await refusedByCovenant(() => submit(env, built), 0, /OP_VERIFY position=6/);
 });
 
 /** Renews the offer's coin through a batch, the renewed output `fee` sats short of the input;
@@ -271,3 +281,43 @@ test('renew: Striker renews the offer through a batch, arkd co-signing; the coin
 test('renew: a renewal paying arkd up to maxFee settles; the coin keeps script and assets', {
   timeout: 300_000,
 }, t => renewsPaying(t, MAX_FEE));
+
+/** arkd's fee estimate for an intent (REST; the SDK has no call for it). */
+async function estimateFee(intent: Awaited<ReturnType<typeof renewal>>) {
+  const res = await fetch(`${env.arkUrl}/v1/batch/estimateFee`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ intent: { proof: intent.proof, message: intent.text } }),
+  });
+  const body = await res.text();
+  assert.equal(res.status, 200, `estimate refused: ${body}`);
+  return BigInt(JSON.parse(body).fee ?? 0);
+}
+
+test('renew: Striker can ask arkd for the fee and withdraw a registered renewal', { timeout: 300_000 }, async () => {
+  const offer = offerWith(7n * 86_400n);
+  const coin = await rest(offer);
+  // The fee estimate runs the renew script like a registration does (and its checks).
+  assert.equal(await estimateFee(await renewal(offer, coin, { kind: 'estimate' })), 0n, 'free on regtest');
+  await assert.rejects(
+    estimateFee(
+      await renewal(offer, coin, { kind: 'estimate', output: { amount: BigInt(coin.value) - MAX_FEE - 1n } }),
+    ),
+    /OP_VERIFY/,
+  );
+  // Registered, then withdrawn with a delete proof through the same leaf: the coin is free again,
+  // so a second registration of it goes through.
+  const reg = await renewal(offer, coin);
+  await env.ark.registerIntent({ proof: reg.proof, message: reg.message });
+  const del = await renewal(offer, coin, { kind: 'delete' });
+  await env.ark.deleteIntent({ proof: del.proof, message: { type: 'delete', expire_at: 0 } });
+  await env.ark.registerIntent({ proof: reg.proof, message: reg.message });
+  const del2 = await renewal(offer, coin, { kind: 'delete' });
+  await env.ark.deleteIntent({ proof: del2.proof, message: { type: 'delete', expire_at: 0 } });
+  // Nobody else can: a deletion not signed by Striker is refused.
+  await env.ark.registerIntent({ proof: reg.proof, message: reg.message });
+  const forged = await renewal(offer, coin, { kind: 'delete', signed: false });
+  await assert.rejects(env.ark.deleteIntent({ proof: forged.proof, message: { type: 'delete', expire_at: 0 } }));
+  const del3 = await renewal(offer, coin, { kind: 'delete' });
+  await env.ark.deleteIntent({ proof: del3.proof, message: { type: 'delete', expire_at: 0 } });
+});

@@ -7,15 +7,17 @@
 //! - the event stream (filtered by Striker's cosigner key and the coin) is open before the intent
 //!   is registered, so a batch that starts meanwhile is not missed;
 //! - the delete proof is signed up front, and the intent deleted on any failure before the forfeits
-//!   go out (best effort: see [`Failure::NotRenewed`]);
+//!   go out;
 //! - once the forfeits are out, the driver waits for the batch to finalize or fail: the coin may be
 //!   renewed either way ([`Failure::Unknown`]);
 //! - the tree is checked against the renewed coin before Striker co-signs it ([`super::tree`]);
 //! - events of batches the intent is not in are ignored (rust-sdk PR #279).
 //!
 //! Fees: arkd's fee for an intent is Σin − Σout, and the offer lets a renewal pay at most its
-//! `maxFee`. The driver asks arkd what the renewal costs and pays exactly that, never more;
-//! above `maxFee` it refuses ([`Failure::FeeAboveMax`]). See [`Driver::renew`] for how it asks.
+//! `maxFee`. The driver asks arkd what the renewal costs (`EstimateIntentFee`, which runs the
+//! renew function like a registration) and pays exactly that, never more; above `maxFee` it
+//! refuses ([`Failure::FeeAboveMax`]). Should arkd still refuse the registration naming a higher
+//! minimum (its clock moved on), the driver pays that, within `maxFee`.
 
 use super::tree;
 use crate::error::Context;
@@ -98,9 +100,8 @@ pub struct Renewed {
 pub enum Failure {
     /// arkd charges more than the offer lets a renewal pay: nothing was registered.
     FeeAboveMax { fee: u64, max_fee: u64 },
-    /// The coin was not renewed and no intent of ours holds it any more, or one that arkd drops
-    /// at its next batch: the offer's `renew` function admits only `register` proofs, so arkd
-    /// refuses to delete a renewal intent (contracts/README.md).
+    /// The coin was not renewed, and the intent was deleted (or never registered). If the
+    /// deletion itself failed, the error says so; arkd then drops the intent at its next batch.
     NotRenewed(crate::Error),
     /// The forfeits went out but the batch's outcome was not seen: the coin may have been
     /// renewed. The caller asks the indexer.
@@ -169,11 +170,7 @@ pub struct Driver<'a> {
 }
 
 impl Driver<'_> {
-    /// Renews `t`. The fee: arkd's `EstimateIntentFee` runs the offer's `renew` function on an
-    /// `estimate-intent-fee` proof, which the covenant refuses (it admits `register` only), so
-    /// Striker asks arkd at registration instead: it registers paying nothing, and arkd either
-    /// takes the intent (the fee is 0) or refuses it naming its minimum fee, which Striker then
-    /// pays if the offer's `maxFee` allows.
+    /// Renews `t`, paying arkd's estimated fee if the offer's `maxFee` allows it.
     pub async fn renew(
         &self,
         t: &Target,
@@ -205,16 +202,22 @@ impl Driver<'_> {
             }
         }
 
-        let mut fee = check_fee(0, max_fee, t.sats, dust)?;
-        let (intent_id, delete) = loop {
+        let estimate = self.proof(t, 0, estimate_message(cosigner)).map_err(not)?;
+        let estimated = self
+            .client
+            .estimate_fees(estimate)
+            .await
+            .context("arkd fee estimate")
+            .map_err(not)?
+            .to_sat();
+        let mut fee = check_fee(u64::try_from(estimated).unwrap_or(0), max_fee, t.sats, dust)?;
+        let delete = self.delete_proof(t).map_err(not)?;
+        let intent_id = loop {
             let register = self
                 .proof(t, fee, register_message(cosigner))
                 .map_err(not)?;
-            let delete = self
-                .proof(t, fee, IntentMessage::Delete { expire_at: 0 })
-                .map_err(not)?;
             match self.client.register_intent(register).await {
-                Ok(id) => break (id, delete),
+                Ok(id) => break id,
                 Err(e) => {
                     let text = e.to_string();
                     match insufficient_fee(&text) {
@@ -258,38 +261,25 @@ impl Driver<'_> {
     /// The intent proof spending `t.coin` through the renew leaf into one renewed output, `fee`
     /// sats short, plus the extension (asset packet, Arkade script packet), signed by Striker.
     fn proof(&self, t: &Target, fee: u64, message: IntentMessage) -> Result<Intent> {
-        let instance = &t.offer.instance;
-        let script = instance.script_pubkey();
-        let assets = if t.units > 0 {
-            vec![Asset {
-                asset_id: t.asset,
-                amount: t.units,
-            }]
-        } else {
-            vec![]
-        };
-        let input = intent::Input::new(
-            t.coin,
-            Sequence::MAX,
-            None,
-            TxOut {
-                value: Amount::from_sat(t.sats),
-                script_pubkey: script.clone(),
-            },
-            instance.leaves.iter().map(|(_, s)| s.clone()).collect(),
-            instance.leaf("renew").context("renew leaf")?,
-            false,
-            false,
-            assets,
-        );
         let renewed = TxOut {
             value: Amount::from_sat(t.sats - fee),
-            script_pubkey: script,
+            script_pubkey: t.offer.instance.script_pubkey(),
         };
         let outputs = vec![
             intent::Output::Offchain(renewed),
             intent::Output::AssetPacket(self.extension(t)?),
         ];
+        self.sign(t, outputs, message).context("intent proof")
+    }
+
+    /// An intent proof spending `t.coin` through the renew leaf into `outputs`, signed by Striker.
+    fn sign(
+        &self,
+        t: &Target,
+        outputs: Vec<intent::Output>,
+        message: IntentMessage,
+    ) -> Result<Intent> {
+        let input = self.input(t)?;
         let secp = Secp256k1::new();
         let keypair = self.keypair;
         intent::make_intent(
@@ -305,9 +295,54 @@ impl Driver<'_> {
         .context("intent proof")
     }
 
+    /// The offer coin as a proof input spending the renew leaf.
+    fn input(&self, t: &Target) -> Result<intent::Input> {
+        let instance = &t.offer.instance;
+        let script = instance.script_pubkey();
+        let assets = if t.units > 0 {
+            vec![Asset {
+                asset_id: t.asset,
+                amount: t.units,
+            }]
+        } else {
+            vec![]
+        };
+        Ok(intent::Input::new(
+            t.coin,
+            Sequence::MAX,
+            None,
+            TxOut {
+                value: Amount::from_sat(t.sats),
+                script_pubkey: script,
+            },
+            instance.leaves.iter().map(|(_, s)| s.clone()).collect(),
+            instance.leaf("renew").context("renew leaf")?,
+            false,
+            false,
+            assets,
+        ))
+    }
+
+    /// The proof withdrawing a registered renewal of `t.coin`: the renew leaf admits a `delete`
+    /// whose only output is the packet carrying the renew script (contracts/offer.ark).
+    fn delete_proof(&self, t: &Target) -> Result<Intent> {
+        self.sign(
+            t,
+            vec![intent::Output::AssetPacket(self.packets(t, false)?)],
+            IntentMessage::Delete { expire_at: 0 },
+        )
+        .context("delete proof")
+    }
+
     /// The proof's extension output: proof input 1 (the coin; input 0 is the BIP322 message
     /// input) keeps its units at output 0, and arkd runs the renew script on input 1.
     fn extension(&self, t: &Target) -> Result<TxOut> {
+        self.packets(t, true)
+    }
+
+    /// An extension output with the Arkade script packet for input 1 and, with `assets`, the
+    /// asset packet moving the coin's units to output 0.
+    fn packets(&self, t: &Target, assets: bool) -> Result<TxOut> {
         let mut psbt = Psbt::from_unsigned_tx(Transaction {
             version: Version::TWO,
             lock_time: absolute::LockTime::ZERO,
@@ -315,7 +350,7 @@ impl Driver<'_> {
             output: vec![],
         })
         .context("extension")?;
-        if t.units > 0 {
+        if assets && t.units > 0 {
             add_asset_packet_to_psbt(
                 &mut psbt,
                 &AssetPacket {
@@ -558,6 +593,16 @@ impl Driver<'_> {
                 | StreamEvent::Heartbeat => {}
             }
         }
+    }
+}
+
+/// The registration's fields under arkd's fee-estimate type: the renew function checks both alike.
+fn estimate_message(cosigner: bitcoin::secp256k1::PublicKey) -> IntentMessage {
+    IntentMessage::EstimateIntentFee {
+        onchain_output_indexes: vec![],
+        valid_at: 0,
+        expire_at: 0,
+        own_cosigner_pks: vec![cosigner],
     }
 }
 

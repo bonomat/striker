@@ -67,17 +67,28 @@ contract Offer(
     // value may shrink by up to `maxFee` (arkd's fee is Σin − Σout of the intent): the same window
     // and intent checks, then the value cap on the paired output (proof output i-1, since proof
     // input 0 is the BIP322 message input), then OP_TUNNEL on script and assets only.
-    require(checkTime(this.expiry - renewWindow), "renewal window");
-    require(tx.proof.field("type") == "register", "batch registration only");
-    require(tx.proof.field("onchain_output_indexes") == "[]", "no onchain output");
-    // Exactly the renewed coin and the extension packet: no output of Striker's own, so the
-    // `maxFee` slack can only go to arkd as fee. One offer per renewal intent.
-    require(tx.outputs.length == 2, "renewed coin and packet only");
-    int renewed = this.activeInputIndex - 1;
-    require(tx.outputs[renewed].value + maxFee >= tx.input.current.value, "fee within maxFee");
-    require(this.tunnel(renewed, {script: true, value: false, assets: true}), "renewed output");
-    require(tx.proof.field("cosigners_public_keys.0") == cosigner, "Striker cosigns the batch tree");
-    require(!tx.proof.has("cosigners_public_keys.1"), "no other cosigner");
+    // A `delete` proof withdraws a renewal Striker registered (only Striker can sign this leaf) and
+    // moves nothing. Registration and its fee estimate (same message
+    // fields, arkd's `estimate-intent-fee`) get every renewal check.
+    if (tx.proof.field("type") != "delete") {
+      require(
+        tx.proof.field("type") == "register" || tx.proof.field("type") == "estimate-intent-fee",
+        "batch registration or its fee estimate only"
+      );
+      require(checkTime(this.expiry - renewWindow), "renewal window");
+      require(tx.proof.field("onchain_output_indexes") == "[]", "no onchain output");
+      // Exactly the renewed coin and the extension packet: no output of Striker's own, so the
+      // `maxFee` slack can only go to arkd as fee. One offer per renewal intent.
+      require(tx.outputs.length == 2, "renewed coin and packet only");
+      int renewed = this.activeInputIndex - 1;
+      require(tx.outputs[renewed].value + maxFee >= tx.input.current.value, "fee within maxFee");
+      require(this.tunnel(renewed, {script: true, value: false, assets: true}), "renewed output");
+      require(tx.proof.field("cosigners_public_keys.0") == cosigner, "Striker cosigns the batch tree");
+      require(!tx.proof.has("cosigners_public_keys.1"), "no other cosigner");
+    } else {
+      // The deletion's only output is the extension packet carrying this script: it pays nothing.
+      require(tx.outputs.length == 1 && tx.outputs[0].value == 0, "a deletion moves nothing");
+    }
   }
   function renew(signature strikerSig, signature operatorSig, signature scriptSig) tapscript {
     require(checkMultisig([striker, operator, tweak(operator, renew)], [strikerSig, operatorSig, scriptSig]));
