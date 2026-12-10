@@ -1,6 +1,7 @@
 // The regtest world the harness tests in: Ark Labs' arkade-regtest stack (pinned in
-// scripts/regtest.mjs, arkd ≥ 0.9.27 from .env.regtest) plus a Nostr relay. Everything here talks
-// to that infrastructure only; nothing imports the system under test.
+// scripts/regtest.mjs, arkd ≥ 0.9.27 from .env.regtest) plus a Nostr relay and a Postgres server
+// for Striker's state. Everything here talks to that infrastructure only; nothing imports the
+// system under test.
 import {
   ArkAddress,
   EsploraProvider,
@@ -20,6 +21,11 @@ import { fileURLToPath } from 'node:url';
 export const ARK_URL = process.env.ARK_URL ?? 'http://localhost:7070';
 export const ESPLORA_URL = process.env.ESPLORA_URL ?? 'http://localhost:3000/api';
 export const RELAY = process.env.STRIKER_RELAY ?? 'ws://127.0.0.1:7777';
+/** A Postgres server (URL without a database) the SUT gets a fresh database on per launch. */
+const DATABASE = process.env.STRIKER_DATABASE_URL ?? 'postgres://postgres:harness@127.0.0.1:55432';
+/** The harness's own Postgres, started in Docker if `STRIKER_DATABASE_URL` is unset. */
+const POSTGRES_CONTAINER = 'striker-harness-postgres';
+const POSTGRES_IMAGE = 'postgres:17.11-alpine';
 const REGTEST_SCRIPT = fileURLToPath(new URL('../scripts/regtest.mjs', import.meta.url));
 /** arkd runs Arkade Script in its own signer from this version on; the harness tests nothing older. */
 const MIN_ARKD = [0, 9, 27];
@@ -56,7 +62,56 @@ export async function connect() {
   const i = parts.findIndex((p, k) => p !== MIN_ARKD[k]);
   assert.ok(i < 0 || parts[i]! > MIN_ARKD[i]!, `arkd ${info.version} is older than v${MIN_ARKD.join('.')}`);
   await relayUp();
-  return { ark, indexer, info, dust: BigInt(info.dust), arkUrl: ARK_URL, esploraUrl: ESPLORA_URL, relays: [RELAY] };
+  await databaseUp();
+  return {
+    ark,
+    indexer,
+    info,
+    dust: BigInt(info.dust),
+    arkUrl: ARK_URL,
+    esploraUrl: ESPLORA_URL,
+    relays: [RELAY],
+    databaseServer: DATABASE,
+  };
+}
+
+/** Starts stock Postgres in Docker, its data in tmpfs, unless `STRIKER_DATABASE_URL` names a
+ * server. It is the harness's own container, apart from the regtest stack: `npm run regtest`
+ * neither starts nor touches it. Every SUT launch creates a database of its own on it
+ * (sut.ts), so nothing carries over between tests or runs. */
+async function databaseUp() {
+  if (process.env.STRIKER_DATABASE_URL) return;
+  const ready = () => {
+    try {
+      execFileSync('docker', ['exec', POSTGRES_CONTAINER, 'pg_isready', '-q', '-U', 'postgres', '-h', '127.0.0.1'], {
+        stdio: 'pipe',
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (ready()) return;
+  try {
+    execFileSync('docker', [
+      'run',
+      '-d',
+      '--rm',
+      '--name',
+      POSTGRES_CONTAINER,
+      '-e',
+      'POSTGRES_PASSWORD=harness',
+      '-p',
+      '127.0.0.1:55432:5432',
+      '--tmpfs',
+      '/var/lib/postgresql/data',
+      POSTGRES_IMAGE,
+    ], { stdio: 'pipe' });
+  } catch (e) {
+    // Another harness run started it meanwhile.
+    if (!String((e as { stderr?: unknown }).stderr ?? e).includes('already in use')) throw e;
+  }
+  await waitFor(async () => ready() || undefined, 'postgres', 60_000);
 }
 
 /** Starts stock strfry 1.0.4 in Docker unless a relay already answers at `RELAY`. The image's
@@ -91,6 +146,16 @@ async function relayUp() {
     'sed \'s#plugin = "/app/write-policy.py"#plugin = ""#\' /etc/strfry.conf.default > /etc/strfry.conf && exec /app/strfry.sh',
   ], { stdio: 'pipe' });
   await waitFor(async () => (await reachable()) || undefined, 'strfry', 30_000);
+}
+
+/** Drops a SUT's database once it is done with it, so the harness's tmpfs does not fill up run
+ * after run. Only on the harness's own server: another one (`STRIKER_DATABASE_URL`) is left as is. */
+export function dropDatabase(url: string) {
+  if (process.env.STRIKER_DATABASE_URL) return;
+  const name = decodeURIComponent(new URL(url).pathname.slice(1));
+  execFileSync('docker', ['exec', POSTGRES_CONTAINER, 'dropdb', '-U', 'postgres', '--if-exists', '--force', name], {
+    stdio: 'pipe',
+  });
 }
 
 /** A fresh secret per actor per run: no test depends on what an earlier run left behind. */

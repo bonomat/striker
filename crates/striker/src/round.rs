@@ -94,6 +94,8 @@ pub struct Striker {
     pub hub: Hub,
     pub replies: mpsc::UnboundedSender<Reply>,
     pub log: Box<dyn Fn(String) + Send + Sync>,
+    /// The database the state survives restarts in ([`crate::persist`]).
+    pub persist: crate::persist::Persister,
 }
 
 #[derive(Default)]
@@ -275,6 +277,16 @@ impl Striker {
                     }
                 };
                 match self.collect(round, &mut replies).await {
+                    // The round's txid is on its deposits in the database before arkd sees it, so
+                    // a restart can tell whether it settled them. Without the database, the round
+                    // waits for the next window.
+                    Collected::Signed(round) if self.flush().await.is_err() => {
+                        self.log(format!(
+                            "{round_id}: not submitting: the store is unavailable"
+                        ));
+                        self.rebuild(&round, &[]);
+                        break;
+                    }
                     Collected::Signed(round) => match self.settle(&round).await {
                         Ok(()) => break,
                         Err(e) => {
@@ -424,8 +436,10 @@ impl Striker {
             }
             st.queue.retain(|q| q != &o.order.id);
         }
+        let txid = round.ark_tx.unsigned_tx.compute_txid();
         for d in &round.deposits {
             if let Some(s) = st.swaps.get_mut(&d.rfq_id) {
+                s.round_txid = Some(txid);
                 s.set(SwapState::Filling, None);
             }
         }
@@ -647,7 +661,7 @@ impl Striker {
 
     /// Takes offer `i` off the book: its coin is gone. Quotes and deposits priced against it fail;
     /// other swaps' allocations follow the shifted indexes.
-    fn remove_offer(&self, st: &mut State, i: usize) {
+    pub(crate) fn remove_offer(&self, st: &mut State, i: usize) {
         let offer = st.offers.remove(i);
         self.log(format!(
             "offer of maker {} spent elsewhere ({}): off the book",
@@ -664,7 +678,12 @@ impl Striker {
                         );
                     }
                 }
-                std::cmp::Ordering::Greater => s.allocation.offer -= 1,
+                // `usize::MAX`: an offer already gone (crate::persist).
+                std::cmp::Ordering::Greater => {
+                    if s.allocation.offer != usize::MAX {
+                        s.allocation.offer -= 1;
+                    }
+                }
             }
         }
         self.publish_book(&st.offers, &offer.asset);

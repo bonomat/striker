@@ -21,6 +21,7 @@
     "contracts/intents",
     "contracts/vectors",
     "crates/maker/.sqlx",
+    "crates/striker/.sqlx",
     ".claude"
   ],
   "exec": {

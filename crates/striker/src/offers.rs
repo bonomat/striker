@@ -230,23 +230,30 @@ impl Striker {
             renewing: false,
         };
         let out = resting.wire();
-        let mut st = lock(&self.state);
-        // Another submission for the same offer may have won the race while we were on the indexer.
-        if st
-            .offers
-            .iter()
-            .any(|o| o.offer.instance.script_pubkey() == script)
         {
-            return Err(reject(
-                409,
-                "stale_quote",
-                "the offer was submitted concurrently",
-            ));
+            let mut st = lock(&self.state);
+            // Another submission for the same offer may have won the race while we were on the
+            // indexer.
+            if st
+                .offers
+                .iter()
+                .any(|o| o.offer.instance.script_pubkey() == script)
+            {
+                return Err(reject(
+                    409,
+                    "stale_quote",
+                    "the offer was submitted concurrently",
+                ));
+            }
+            st.offers.push(resting);
+            self.publish_book(&st.offers, &v.asset);
         }
-        st.offers.push(resting);
-        self.publish_book(&st.offers, &v.asset);
-        drop(st);
         self.log(format!("offer {} resting at {outpoint}", out.maker));
+        // Best effort: the background flush retries, and a maker re-submits an offer that a
+        // restarted Striker does not show.
+        if let Err(e) = self.flush().await {
+            self.log(format!("offer {}: not stored yet: {e}", out.maker));
+        }
         Ok((true, out))
     }
 
@@ -262,7 +269,8 @@ impl Striker {
     }
 }
 
-fn units_of(assets: &[ark_core::server::Asset], asset: &AssetId) -> u64 {
+/// Units of `asset` a coin holds.
+pub(crate) fn units_of(assets: &[ark_core::server::Asset], asset: &AssetId) -> u64 {
     assets
         .iter()
         .filter(|a| &a.asset_id == asset)

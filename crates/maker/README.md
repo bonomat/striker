@@ -91,7 +91,7 @@ Queries are checked at compile time against the offline data in [.sqlx/](./.sqlx
 regenerate it (needs the `sqlite3` CLI) and commit the result:
 
 ```sh
-./scripts/sqlx-prepare.sh
+./scripts/sqlx-prepare.sh maker
 ```
 
 ## Events
