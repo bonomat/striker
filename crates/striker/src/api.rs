@@ -78,6 +78,7 @@ pub fn info_of(s: &Striker) -> wire::Info {
         striker: wire::InfoStriker {
             pubkey: s.keypair.x_only_public_key().0.to_string(),
             cosigner: s.keypair.public_key().to_string(),
+            renew_window: s.config.renew.window_secs.to_string(),
         },
         fee: wire::InfoFee {
             bps: 0,

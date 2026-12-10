@@ -71,9 +71,12 @@ pub struct InfoOperator {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InfoStriker {
     pub pubkey: String,
     pub cosigner: String,
+    /// The `renewWindow` (seconds) every offer Striker accepts must carry.
+    pub renew_window: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

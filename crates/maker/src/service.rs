@@ -128,6 +128,8 @@ pub struct Service {
     striker: api::Striker,
     /// Striker's tree-signer key, which every offer pins for renewal.
     cosigner: PublicKey,
+    /// Striker's renew window (seconds), which every offer pins too.
+    renew_window: i64,
     store: Store,
     live: Vec<Live>,
 }
@@ -151,6 +153,8 @@ impl Service {
         }
         let cosigner =
             PublicKey::from_str(&sinfo.striker.cosigner).context("Striker cosigner key")?;
+        let renew_window =
+            i64::from_str(&sinfo.striker.renew_window).context("Striker renew window")?;
         let maker = Maker::new(config.keypair, &info)?;
         let store = Store::open(&config.db).await?;
         store.claim(&maker.keypair.x_only_public_key().0).await?;
@@ -164,6 +168,7 @@ impl Service {
             info,
             striker,
             cosigner,
+            renew_window,
             live: vec![],
         })
     }
@@ -220,12 +225,23 @@ impl Service {
                     r.striker
                 )));
             }
+            Some(r) if r.renew_window != self.renew_window => {
+                return Err(Error(format!(
+                    "offer {asset} pins renew window {}, but this Striker renews within {}",
+                    r.renew_window, self.renew_window
+                )));
+            }
             Some(r) => (r.epoch, r.max_fee),
             None => (0, o.max_fee),
         };
-        let mut offer = self
-            .maker
-            .offer(&self.info, o.asset, epoch, self.cosigner, max_fee)?;
+        let mut offer = self.maker.offer(
+            &self.info,
+            o.asset,
+            epoch,
+            self.cosigner,
+            self.renew_window,
+            max_fee,
+        )?;
         if let Some(r) = row
             .as_ref()
             .filter(|r| r.address != offer.instance.address().encode())
@@ -244,9 +260,14 @@ impl Service {
             log(format!(
                 "offer {asset} holds no coin: resting it anew at epoch {epoch}"
             ));
-            offer = self
-                .maker
-                .offer(&self.info, o.asset, epoch, self.cosigner, o.max_fee)?;
+            offer = self.maker.offer(
+                &self.info,
+                o.asset,
+                epoch,
+                self.cosigner,
+                self.renew_window,
+                o.max_fee,
+            )?;
             coin = self.find_coin(&offer).await?;
         }
         let mut stored = OfferRow {
@@ -424,24 +445,49 @@ impl Service {
                 self.live[i] = next;
                 continue;
             }
-            if !self.listed(live).await? {
-                log(format!(
-                    "offer {asset} missing from Striker's book: re-submitting"
-                ));
-                self.submit(live).await?;
+            match self.listed(live).await? {
+                None => {
+                    // Also while Striker renews the offer: it is out of the book until the
+                    // batch ends, and Striker takes the same quote again as a no-op.
+                    log(format!(
+                        "offer {asset} missing from Striker's book: re-submitting"
+                    ));
+                    self.submit(live).await?;
+                }
+                Some(coin) => self.track_coin(&asset.to_string(), coin).await?,
             }
         }
         Ok(())
     }
 
-    /// Whether Striker's book shows this offer with its current quote.
-    async fn listed(&self, live: &Live) -> Result<bool> {
+    /// Records the coin Striker's book shows for the offer: fills and renewals move it.
+    async fn track_coin(&self, asset: &str, coin: String) -> Result<()> {
+        let Some(mut row) = self.store.offer(asset).await? else {
+            return Ok(());
+        };
+        if row.coin.as_deref() == Some(coin.as_str()) {
+            return Ok(());
+        }
+        log(format!(
+            "offer {asset} now rests on {coin} (was {})",
+            row.coin.as_deref().unwrap_or("none")
+        ));
+        row.coin = Some(coin);
+        self.store.put_offer(&row).await
+    }
+
+    /// The coin Striker's book shows for this offer with its current quote, if it does.
+    async fn listed(&self, live: &Live) -> Result<Option<String>> {
         let book = self.striker.book(&live.asset.to_string()).await?;
         let t = &live.offer.quote_terms;
         let (maker, epoch) = (t.maker.to_string(), t.epoch.to_string());
         let sig = hex::encode(live.signature.serialize());
-        Ok(book.offers.iter().any(|o| {
-            o.maker == maker && o.epoch == epoch && o.quotes.iter().any(|q| q.signature == sig)
-        }))
+        Ok(book
+            .offers
+            .iter()
+            .find(|o| {
+                o.maker == maker && o.epoch == epoch && o.quotes.iter().any(|q| q.signature == sig)
+            })
+            .map(|o| format!("{}:{}", o.coin.txid, o.coin.vout)))
     }
 }

@@ -24,7 +24,6 @@ use striker_common::indexer::Coin;
 use striker_common::indexer::Indexer;
 use striker_common::indexer::Query;
 use striker_common::Result;
-pub use striker_common::RENEW_WINDOW;
 use striker_contracts::offer::sign_quote;
 use striker_contracts::offer::Offer;
 use striker_contracts::offer::Quote;
@@ -97,14 +96,15 @@ impl Maker {
         }
     }
 
-    /// The offer covenant for this maker at `epoch`, renewable by `striker` for a fee of at most
-    /// `max_fee` sats.
+    /// The offer covenant for this maker at `epoch`, renewable by `striker` within
+    /// `renew_window` seconds of its expiry, for a fee of at most `max_fee` sats.
     pub fn offer(
         &self,
         info: &Info,
         asset: AssetId,
         epoch: u64,
         striker: PublicKey,
+        renew_window: i64,
         max_fee: u64,
     ) -> Result<Offer> {
         Offer::new(
@@ -115,7 +115,7 @@ impl Maker {
             },
             RenewTerms {
                 striker,
-                renew_window: RENEW_WINDOW,
+                renew_window,
                 max_fee,
             },
             Operator {

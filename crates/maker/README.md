@@ -54,8 +54,9 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
 
 ## What it does
 
-1. Connects to arkd and Striker (`GET /v1/info`: network, operator, Striker's `cosigner` key, which
-   every offer pins for renewal).
+1. Connects to arkd and Striker (`GET /v1/info`: network, operator, Striker's `cosigner` key and
+   `renewWindow`, which every offer pins for renewal; a stored offer with another window stops the
+   maker).
 2. For each offer: it looks up the offer in its store (epoch, Striker key, `maxFee`; a stored
    address that these no longer give, e.g. from an older covenant, stops the maker) and, if the
    covenant holds a coin, resumes it; otherwise it waits until the wallet holds `sats` and
@@ -65,7 +66,9 @@ Amounts are decimal strings, as in the API. Unknown fields are refused.
    else signs a new `buyBtc` quote, and submits it.
 3. Every `pollSecs`: re-reads the config file; re-signs a quote that is past half its lifetime or
    whose `rate`/`minFill` changed (always with a later expiry, which Striker requires), and
-   re-submits an offer that Striker's book no longer shows (e.g. after Striker restarted).
+   re-submits an offer that Striker's book no longer shows (e.g. after Striker restarted, or while
+   Striker renews its coin). Striker renews the offer's coin before it expires (DESIGN.md §8); the
+   maker follows the coin Striker's book shows and records it in its store.
    Changing `sats`/`units`/`maxFee` of an offer that is already resting has no effect.
 
 A re-priced quote does not revoke the old one: anyone holding it can fill against it until it
@@ -107,6 +110,4 @@ SIGTERM or Ctrl-C stops it.
 
 ## Not yet
 
-- **Coin renewal** (VTXO expiry) is Striker's, through the offer's renew leaf (DESIGN.md §8); the
-  Rust Striker does not renew offers yet.
 - Withdrawing, topping up or re-sizing an offer, and epoch bumps on demand.

@@ -13,7 +13,7 @@ export interface Info {
   version: string;
   network: string;
   operator: { pubkey: string; url: string };
-  striker: { pubkey: string; cosigner: string };
+  striker: { pubkey: string; cosigner: string; renewWindow: string };
   fee: { bps: number; sats: string; address: string };
   round: { windowMs: number; signTimeoutMs: number };
   markets: { base: AssetRef; quote: AssetRef; minOrder: string }[];
