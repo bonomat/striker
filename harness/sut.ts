@@ -18,7 +18,13 @@
 //                                        the SUT serves it (the spike does not)
 //   log      { line }                    optional, shown on failure
 //   error    { name, message }           fatal; e.g. `unsupported` for a config it cannot serve
-// SIGTERM stops it. Everything else the harness checks itself, on arkd's indexer.
+// SIGTERM stops it, after it saved its state. Everything else the harness checks itself, on arkd's
+// indexer.
+//
+// State: Striker keeps what must survive a restart in the Postgres database `databaseUrl` names
+// (creating it if missing). Each launch gets a fresh one; a test restarts Striker by launching
+// again with the same `databaseUrl` and `striker.secretHex`.
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { type Env, freshSecret, fund, hex, type issueAsset } from './env.js';
 import { jsonProcess } from './process.js';
@@ -46,6 +52,8 @@ export interface LaunchConfig {
   arkUrl: string;
   esploraUrl: string;
   relays: string[];
+  /** Striker's Postgres database (`postgres://user:password@host:port/name`), created if missing. */
+  databaseUrl: string;
   striker: {
     secretHex: string;
     feeSats: string;
@@ -97,12 +105,15 @@ export async function launch(
     malicious?: Malicious;
     strikerSecretHex?: string;
     renew?: { windowSecs: bigint; reserveSecs?: bigint };
+    /** Default: a fresh database. A restart passes the one the stopped SUT used. */
+    databaseUrl?: string;
   },
 ) {
   const config: LaunchConfig = {
     arkUrl: env.arkUrl,
     esploraUrl: env.esploraUrl,
     relays: env.relays,
+    databaseUrl: opts.databaseUrl ?? `${env.databaseServer}/striker_${hex(randomBytes(8))}`,
     striker: {
       secretHex: opts.strikerSecretHex ?? hex(freshSecret()),
       feeSats: String(opts.feeSats ?? 500n),

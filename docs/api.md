@@ -137,8 +137,9 @@ replaces its quote:
 - Response `201` (new offer) or `200` (quote replaced) with the offer as the book shows it (§3).
   Errors: `invalid_offer`, `unsupported`, `quote_expired`, `unauthorized`, `unknown_coin`,
   `stale_quote`.
-- Striker keeps offers in memory: after a restart its book is empty until makers submit again.
-  The maker (`crates/maker`) re-submits whenever its offer is missing from `GET /v1/book`. An
+- Striker keeps resting offers in its database: after a restart they are back on the book, each
+  on its coin as the indexer then shows it (an offer whose coin is gone leaves the book). The
+  maker (`crates/maker`) still re-submits whenever its offer is missing from `GET /v1/book`. An
   offer under renewal is missing too; re-submitting the quote it already rests with returns `200`
   and changes nothing.
 
@@ -240,6 +241,11 @@ rate-limited (not yet implemented). A coin spent elsewhere before the round sett
 spend; Striker checks the indexer before each build and when arkd refuses a round) drops its order
 the same way with code `coin_spent`, and a maker's offer whose coin is gone leaves the book.
 `{ "type": "expired", "orderId": "…" }` ends an order that found no fill before `ttlMs`.
+
+Orders live only as long as the Striker process and the taker's WebSocket: a restart closes the
+socket and forgets open orders and the round being signed (nothing of it was submitted, or arkd
+settled it and the payout is on the indexer). The taker places the order again. Resting offers and
+Intents RFQ swaps survive a restart.
 
 ## 6. WebSocket
 

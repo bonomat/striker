@@ -15,6 +15,7 @@ use bitcoin::ScriptBuf;
 use serde::Deserialize;
 use serde_json::json;
 use serde_json::Value;
+use sqlx::migrate::MigrateDatabase;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use striker::book::Allocation;
 use striker::error::Context;
 use striker::indexer::Indexer;
 use striker::order::ValidOrder;
+use striker::persist::Persister;
 use striker::renew::RenewConfig;
 use striker::round::lock;
 use striker::round::Config;
@@ -37,6 +39,7 @@ use striker::round::Round;
 use striker::round::RoundOrder;
 use striker::round::State;
 use striker::round::Striker;
+use striker::store::Store;
 use striker::wire::parse_amount;
 use striker::Result;
 use tokio::io::AsyncBufReadExt;
@@ -54,6 +57,9 @@ struct LaunchConfig {
     /// Test-only: Striker builds its first round with an order maliciously, then behaves.
     #[serde(default)]
     malicious: Option<Malicious>,
+    /// Striker's Postgres database, created if missing. A restarted SUT given the same URL and
+    /// Striker key resumes from it.
+    database_url: String,
 }
 
 /// How a malicious Striker shortchanges the first order of its first round with an order. Every
@@ -251,6 +257,16 @@ async fn run() -> Result<()> {
     let cfg: LaunchConfig = serde_json::from_str(&arg).context("launch config")?;
 
     let (client, info) = striker::ark::connect(&cfg.ark_url).await?;
+    // The harness names a fresh database per launch; a real deployment creates its own.
+    if !sqlx::Postgres::database_exists(&cfg.database_url)
+        .await
+        .context("database")?
+    {
+        sqlx::Postgres::create_database(&cfg.database_url)
+            .await
+            .context("create database")?;
+    }
+    let store = Store::connect(&cfg.database_url).await?;
     let striker_key = keypair(&cfg.striker.secret_hex)?;
     let indexer = Indexer::new(client.clone());
 
@@ -287,7 +303,11 @@ async fn run() -> Result<()> {
             let _guard = log_lock.lock();
             emit("log", json!({ "line": line }));
         }),
+        persist: Persister::new(store),
     });
+    // The state from an earlier run with this database, reconciled with the indexer, before
+    // anything is served.
+    striker.restore().await?;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -301,6 +321,7 @@ async fn run() -> Result<()> {
     tokio::spawn(striker.clone().watch(Duration::from_millis(250)));
     tokio::spawn(striker.clone().serve_rfq(cfg.relays.clone()));
     tokio::spawn(striker.clone().renew_offers());
+    tokio::spawn(striker.clone().persist(Duration::from_millis(200)));
 
     // Makers are `striker-maker` processes resting their offers through the API.
     let dir = std::env::temp_dir().join(format!("striker-sut-{}", std::process::id()));
@@ -342,7 +363,7 @@ async fn run() -> Result<()> {
         _ = term.recv() => {}
         _ = tokio::signal::ctrl_c() => {}
     }
-    Ok(())
+    striker.flush().await
 }
 
 /// A `striker-maker` child process, killed when dropped.

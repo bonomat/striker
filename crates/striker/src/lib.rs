@@ -8,6 +8,7 @@
 //! - [`renew`]: renews resting offer coins before they expire, through arkd batches.
 //! - [`rfq`]: the Arkade Intents solver (Taker A) over Nostr ([`nostr`]); funded deposits join the
 //!   same rounds.
+//! - [`persist`]: what of the state survives a restart, written to Postgres through [`store`].
 //!
 //! [`ark`], [`indexer`], [`wire`] and [`error`] live in `striker-common`, shared with the maker
 //! (`crates/maker`), and are re-exported here under their old paths.
@@ -18,6 +19,7 @@ pub mod canonical;
 pub mod nostr;
 pub mod offers;
 pub mod order;
+pub mod persist;
 pub mod renew;
 pub mod rfq;
 pub mod round;

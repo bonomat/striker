@@ -10,8 +10,9 @@ historical spike adapter (`spike/serve.ts`: Taker A only, one deposit at a time)
 ```sh
 npm run regtest -- start                  # Ark Labs' arkade-regtest, pinned; arkd ≥ v0.9.27
 (cd harness/actors/taker-a && npm ci)     # once: Taker A's own pinned dependencies
-npm run harness                           # builds the Rust SUT and striker-maker; starts strfry in Docker if no relay answers on :7777
+npm run harness                           # builds the Rust SUT and striker-maker; starts strfry and Postgres in Docker if needed
 STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
+STRIKER_DATABASE_URL=postgres://user:pw@host:5432 npm run harness  # another Postgres server
 (cd harness/actors/taker-a && node gen-contracts.mjs)              # after bumping @arkade-os/swap: refresh their deposit contract
 ```
 
@@ -19,7 +20,7 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 
 | File                                     | What                                                                                                                                                                                                                           |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [env.ts](./env.ts)                       | The regtest world: arkd version check, relay, faucet, fresh keys, a bank that issues the test asset, indexer views.                                                                                                            |
+| [env.ts](./env.ts)                       | The regtest world: arkd version check, relay, Postgres, faucet, fresh keys, a bank that issues the test asset, indexer views.                                                                                                  |
 | [sut.ts](./sut.ts)                       | The launch contract and `launch()`: config in, `wallets` → harness funds them → `ready` with the solver key and each maker's offer address.                                                                                    |
 | [actors/maker.ts](./actors/maker.ts)     | The standalone maker (`striker-maker`, [crates/maker](../crates/maker)) as its own process: config file and SQLite store in a test directory, so it can be restarted.                                                          |
 | [actors/rfq.ts](./actors/rfq.ts)         | A bare Intents RFQ client (Nostr, NIP-44) that funds nothing itself: the test pays its deposit late, short, or with assets.                                                                                                    |
@@ -27,6 +28,16 @@ STRIKER_SUT='["./target/release/striker-sut"]' npm run harness   # another SUT
 | [process.ts](./process.ts)               | Runs a child process that reports JSON events per line.                                                                                                                                                                        |
 | [tx.ts](./tx.ts)                         | Hand-built Arkade transactions (asset packet, covenant witnesses), submitted straight to arkd; `refusedByCovenant`.                                                                                                            |
 | [tests/](./tests)                        | Scenarios.                                                                                                                                                                                                                     |
+
+## Postgres
+
+Striker keeps its state in Postgres (`databaseUrl` in the launch config, [sut.ts](./sut.ts)). The
+harness starts its own server, `striker-harness-postgres` (`postgres:17.11-alpine`, data in
+tmpfs, `127.0.0.1:55432`), the way it starts strfry: a separate container, not part of the regtest
+stack, so `npm run regtest` neither needs nor touches it, and stopping it loses nothing a later run
+needs. `STRIKER_DATABASE_URL` names another server instead (a URL without a database name). Every
+launch gets a database of its own, `striker_<random>`, which the SUT creates; a test restarts
+Striker by launching again with the same `databaseUrl` and Striker key (80).
 
 ## Rules
 

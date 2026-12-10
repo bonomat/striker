@@ -266,6 +266,13 @@ it out (§4).
 - When a maker VTXO is spent by a competing transaction, the single-spend rule rejects the
   loser. Striker re-sweeps and retries.
 - Chained fills inherit the inputs' earliest VTXO expiry. Renewal is covered in §8.
+- **Restarts.** Striker keeps in Postgres (sqlx) what outlives a round: resting offers, Intents
+  swaps with their reservations and deposits, and renewal records (`crates/striker/src/persist.rs`).
+  Each is written in one transaction, and before anyone outside could act on it: a quote before it
+  is sent, a round's txid on its deposits before arkd sees the round. On start Striker reconciles
+  with the indexer: offers follow their coin, a deposit spent by its recorded round settled, an
+  unspent one goes to the next round. Taker B's orders and the round being signed are not kept; a
+  restart ends them, and the takers place their orders again.
 - arkd has no limit on off-chain chain depth (1 000 chained fills accepted without a batch).
   Depth costs at exit time instead: unrolling a VTXO at depth d publishes d ark txs plus d
   checkpoints, each needing a fee bump.
@@ -325,9 +332,11 @@ based on the emulator's non-interactive delegate pattern (`test/delegate_test.go
   output (one input per node, sums, Striker among the cosigners, each node locked to the cosigners'
   MuSig2 key with arkd's sweep leaf, the renewed coin's script, value and assets in a leaf) before
   co-signing, checks the commitment and connectors before forfeiting, then waits for the batch to
-  finalize. State is in memory, one record per offer (state, intent id, deadline); after a restart
-  Striker renews again. A renewal whose outcome is unknown (the batch ended without a final event
-  after forfeits) is resolved from the indexer: the offer follows the old coin if it was spent.
+  finalize. One record per offer (state, intent id, fee, deadline, attempts) is kept in Postgres,
+  written before the intent is registered; a renewal in flight when Striker stopped is resolved
+  from the indexer once arkd has had time to run or drop its batch, as is one whose outcome is
+  unknown (the batch ended without a final event after forfeits): the offer follows the old coin
+  if it was spent.
 - **The renew leaf accepts only `register` proofs.** arkd verifies the intent's scripts for
   `EstimateIntentFee` and `DeleteIntent` proofs too, and those carry another `type`, so the covenant
   refuses them (read from arkd v0.9.27's `verifyAndSignIntentProof`; no test exercises it, since

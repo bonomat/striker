@@ -9,9 +9,9 @@
 //! never takes an offer under renewal (its funded deposits wait for it). After a renewal the offer
 //! rests on the new coin with the same quote; after a failure on its old coin, if unspent.
 //!
-//! State is in memory: one [`Renewal`] record per offer (keyed by the offer's script), plain data
-//! so it can move to Postgres. A restarted Striker has none, and simply renews again whatever is
-//! in its window.
+//! One [`Renewal`] record per offer (keyed by the offer's script), persisted with the rest of the
+//! state ([`crate::persist`]). The intent is recorded before it is registered; a renewal in flight
+//! when Striker stopped is resolved from the indexer after a restart.
 
 pub mod driver;
 pub mod planner;
@@ -82,6 +82,32 @@ pub enum RenewalState {
 }
 
 impl RenewalState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RenewalState::Registering => "registering",
+            RenewalState::Registered => "registered",
+            RenewalState::Forfeiting => "forfeiting",
+            RenewalState::Unknown => "unknown",
+            RenewalState::Renewed => "renewed",
+            RenewalState::Failed => "failed",
+            RenewalState::Refused => "refused",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            RenewalState::Registering,
+            RenewalState::Registered,
+            RenewalState::Forfeiting,
+            RenewalState::Unknown,
+            RenewalState::Renewed,
+            RenewalState::Failed,
+            RenewalState::Refused,
+        ]
+        .into_iter()
+        .find(|x| x.as_str() == s)
+    }
+
     /// Whether the offer is out of the book for it.
     pub fn active(self) -> bool {
         matches!(
@@ -106,7 +132,7 @@ pub struct Renewal {
     pub fee: Option<u64>,
     /// Attempts on this coin.
     pub attempts: u32,
-    /// Not before (unix seconds), after a failure.
+    /// Not before (unix seconds): the next attempt after a failure; resolving an `Unknown` one.
     pub retry_at: u64,
     pub error: Option<String>,
     pub renewed: Option<OutPoint>,
@@ -314,6 +340,15 @@ impl Striker {
                 }
             }
         };
+        // The renewal is in the database before arkd holds an intent for the coin, so a restart
+        // knows to look for its outcome.
+        if let Err(e) = self.flush().await {
+            let outcome = Err(driver::Failure::NotRenewed(crate::Error(format!(
+                "the store is unavailable: {e}"
+            ))));
+            self.finish_renewal(&key, &target, outcome);
+            return;
+        }
         let driver = driver::Driver {
             client: &self.client,
             info: &self.info,
@@ -407,10 +442,11 @@ impl Striker {
     /// renewed it, and the offer moves to its coin at the same address; unspent, the offer goes
     /// back on the book with it.
     async fn resolve_unknown(&self) {
+        let now = now_secs();
         let pending: Vec<(ScriptBuf, OutPoint)> = lock(&self.state)
             .renewals
             .iter()
-            .filter(|(_, r)| r.state == RenewalState::Unknown)
+            .filter(|(_, r)| r.state == RenewalState::Unknown && r.retry_at <= now)
             .map(|(k, r)| (k.clone(), r.coin))
             .collect();
         for (key, coin) in pending {

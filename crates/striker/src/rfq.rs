@@ -30,6 +30,7 @@ use crate::Result;
 use bitcoin::OutPoint;
 use bitcoin::ScriptBuf;
 use bitcoin::Transaction;
+use bitcoin::Txid;
 use bitcoin::XOnlyPublicKey;
 use serde_json::json;
 use serde_json::Value;
@@ -72,6 +73,18 @@ impl SwapState {
         }
     }
 
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            SwapState::Quoted,
+            SwapState::Funded,
+            SwapState::Filling,
+            SwapState::Settled,
+            SwapState::Failed,
+        ]
+        .into_iter()
+        .find(|x| x.as_str() == s)
+    }
+
     /// Holds the maker's units: a live quote, or a deposit not yet settled.
     pub fn reserves(self) -> bool {
         matches!(
@@ -103,9 +116,14 @@ pub struct Swap {
     pub script: ScriptBuf,
     pub from_amount: u64,
     pub allocation: Allocation,
+    /// The script of the offer `allocation` points at: what the database records, since the index
+    /// moves as offers come and go.
+    pub offer: ScriptBuf,
     pub carrier: u64,
     pub valid_until: u64,
     pub coin: Option<DepositCoin>,
+    /// The round transaction the deposit was last put in (recorded before it is submitted).
+    pub round_txid: Option<Txid>,
     pub fill_txid: Option<String>,
     pub reason: Option<String>,
 }
@@ -318,6 +336,11 @@ impl Striker {
             price.allocation.maker_sats,
             price.allocation.offer
         ));
+        let offer = st
+            .offers
+            .get(price.allocation.offer)
+            .map(|o| o.offer.instance.script_pubkey())
+            .unwrap_or_default();
         st.swaps.insert(
             rfq_id.into(),
             Swap {
@@ -331,9 +354,11 @@ impl Striker {
                 script,
                 from_amount: price.from_amount,
                 allocation: price.allocation,
+                offer,
                 carrier,
                 valid_until,
                 coin: None,
+                round_txid: None,
                 fill_txid: None,
                 reason: None,
             },
@@ -350,28 +375,38 @@ impl Striker {
         }
     }
 
-    /// Looks for deposits to live quotes; a funded one goes to the next round.
+    /// Looks for deposits to quotes; a funded one goes to the next round. A quote expires only
+    /// once the indexer showed no deposit for it, so one funded in time while Striker was down
+    /// (or busy) is still filled.
     async fn watch_deposits(&self) -> Result<()> {
         let now = now_secs();
-        let addresses: Vec<ark_core::ArkAddress> = {
-            let mut st = lock(&self.state);
-            // A quote nobody funded in time releases its reservation (with a grace period for
-            // arkd's clock and the indexer's lag).
-            for s in st.swaps.values_mut() {
-                if s.state == SwapState::Quoted && now > s.valid_until + MAX_SKEW_SECS {
-                    s.set(SwapState::Failed, Some("quote expired unfunded".into()));
-                }
-            }
-            st.swaps
-                .values()
-                .filter(|s| s.state == SwapState::Quoted)
-                .map(|s| s.deposit.instance.address())
-                .collect()
-        };
-        if addresses.is_empty() {
-            return Ok(());
+        let addresses: Vec<ark_core::ArkAddress> = lock(&self.state)
+            .swaps
+            .values()
+            .filter(|s| s.state == SwapState::Quoted)
+            .map(|s| s.deposit.instance.address())
+            .collect();
+        if !addresses.is_empty() {
+            self.find_deposits(&addresses).await?;
         }
-        let coins = self.indexer.vtxos(Query::Addresses(&addresses)).await?;
+        let mut st = lock(&self.state);
+        // A quote nobody funded in time releases its reservation (with a grace period for arkd's
+        // clock and the indexer's lag).
+        for s in st.swaps.values_mut() {
+            if s.state == SwapState::Quoted && now > s.valid_until + MAX_SKEW_SECS {
+                s.set(SwapState::Failed, Some("quote expired unfunded".into()));
+            }
+        }
+        // Ended swaps leave memory after a while; the database keeps them.
+        let horizon = now.saturating_sub(crate::persist::ENDED_RETENTION_SECS);
+        st.swaps
+            .retain(|_, s| s.state.reserves() || s.updated_at >= horizon);
+        Ok(())
+    }
+
+    /// Marks the quotes whose deposit arrived at one of `addresses` funded, or failed.
+    async fn find_deposits(&self, addresses: &[ark_core::ArkAddress]) -> Result<()> {
+        let coins = self.indexer.vtxos(Query::Addresses(addresses)).await?;
         let coins: Vec<_> = coins
             .into_iter()
             .filter(|c| !c.is_spent && !c.is_swept && !c.is_unrolled)
@@ -466,13 +501,13 @@ impl Striker {
                     seen.remove(&old);
                 }
             }
-            if let Err(e) = self.on_event(&pool, &me, &ev) {
+            if let Err(e) = self.on_event(&pool, &me, &ev).await {
                 self.log(format!("rfq: event {}: {e}", &ev.id[..ev.id.len().min(8)]));
             }
         }
     }
 
-    fn on_event(&self, pool: &Relays, me: &str, ev: &Event) -> Result<()> {
+    async fn on_event(&self, pool: &Relays, me: &str, ev: &Event) -> Result<()> {
         let now = now_secs();
         if ev.kind != RFQ_DIRECTED_KIND
             || ev.created_at + MAX_SKEW_SECS < now
@@ -492,7 +527,23 @@ impl Striker {
             return Ok(());
         };
         let reply = match msg["type"].as_str() {
-            Some("rfq_request") => self.on_request(&ev.pubkey, &msg),
+            Some("rfq_request") => {
+                let id = msg["rfq_id"].as_str().unwrap_or_default();
+                let known = lock(&self.state).swaps.contains_key(id);
+                let reply = self.on_request(&ev.pubkey, &msg);
+                // A new quote goes out only once the database holds it: the client may fund it,
+                // and a restarted Striker must still fill that deposit.
+                if known || reply["type"] != "rfq_quote" {
+                    reply
+                } else if let Err(e) = self.flush().await {
+                    self.log(format!("rfq: not quoting, the store is unavailable: {e}"));
+                    // Its reservation goes; the client never sees the quote.
+                    lock(&self.state).swaps.remove(id);
+                    refusal(Some(id), "pricing_unavailable", json!({}))
+                } else {
+                    reply
+                }
+            }
             Some("rfq_status_request") => self.on_status(&ev.pubkey, &msg),
             _ => return Ok(()),
         };
