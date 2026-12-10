@@ -21,6 +21,7 @@ pub mod order;
 pub mod renew;
 pub mod rfq;
 pub mod round;
+pub mod store;
 
 pub use striker_common::ark;
 pub use striker_common::error;
