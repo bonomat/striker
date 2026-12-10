@@ -26,7 +26,7 @@
 // again with the same `databaseUrl` and `striker.secretHex`.
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { type Env, freshSecret, fund, hex, type issueAsset } from './env.js';
+import { dropDatabase, type Env, freshSecret, fund, hex, type issueAsset } from './env.js';
 import { jsonProcess } from './process.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -154,6 +154,11 @@ export async function launch(
     const ready = await p.next('ready', undefined, 120_000);
     return {
       ...p,
+      /** Stops the SUT and drops its database, unless a restart is to resume from it. */
+      async stop(opts: { keepDatabase?: boolean } = {}) {
+        await p.stop();
+        if (!opts.keepDatabase) dropDatabase(config.databaseUrl);
+      },
       config,
       solverPubkey: ready.solverPubkey as string,
       /** Base URL of the Striker API (docs/api.md), if the SUT serves it. */
@@ -174,6 +179,9 @@ export async function launch(
     };
   } catch (e) {
     await p.stop();
+    try {
+      dropDatabase(config.databaseUrl);
+    } catch { /* the launch's own error matters more */ }
     throw e;
   }
 }

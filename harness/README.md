@@ -36,8 +36,9 @@ harness starts its own server, `striker-harness-postgres` (`postgres:17.11-alpin
 tmpfs, `127.0.0.1:55432`), the way it starts strfry: a separate container, not part of the regtest
 stack, so `npm run regtest` neither needs nor touches it, and stopping it loses nothing a later run
 needs. `STRIKER_DATABASE_URL` names another server instead (a URL without a database name). Every
-launch gets a database of its own, `striker_<random>`, which the SUT creates; a test restarts
-Striker by launching again with the same `databaseUrl` and Striker key (80).
+launch gets a database of its own, `striker_<random>`, which the SUT creates and `stop()` drops
+again (on the harness's server only); a test restarts Striker with `stop({ keepDatabase: true })`
+and a launch with the same `databaseUrl` and Striker key (80).
 
 ## Rules
 
@@ -103,6 +104,9 @@ Striker by launching again with the same `databaseUrl` and Striker key (80).
 | sellBtc: two coins of one offer counting one change output                                                     | refused on input 1                          |
 | buyBtc with `sold × rate_num` > 2^64: one sat short refused, exact fill settles                                | passes                                      |
 | Owner leaf: the maker withdraws with arkd co-signing; without the maker's signature                            | passes; refused                             |
+| **80 Restart** (Striker launched again with the same key and database, without its makers)                     |                                             |
+| Offers come back; deposits settled before, funded just before, during and after the stop all fill              | passes                                      |
+| A live quote's reservation and its status survive the restart                                                  | passes                                      |
 | **Exit** (`npm run harness:exit`, [slow/exit.test.ts](./slow/exit.test.ts): ~30 min of wall clock)             |                                             |
 | An offer coin unrolled to L1; the exit leaf refused before the delay, spent by the maker alone after it        | passes                                      |
 

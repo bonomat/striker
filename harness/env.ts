@@ -148,6 +148,16 @@ async function relayUp() {
   await waitFor(async () => (await reachable()) || undefined, 'strfry', 30_000);
 }
 
+/** Drops a SUT's database once it is done with it, so the harness's tmpfs does not fill up run
+ * after run. Only on the harness's own server: another one (`STRIKER_DATABASE_URL`) is left as is. */
+export function dropDatabase(url: string) {
+  if (process.env.STRIKER_DATABASE_URL) return;
+  const name = decodeURIComponent(new URL(url).pathname.slice(1));
+  execFileSync('docker', ['exec', POSTGRES_CONTAINER, 'dropdb', '-U', 'postgres', '--if-exists', '--force', name], {
+    stdio: 'pipe',
+  });
+}
+
 /** A fresh secret per actor per run: no test depends on what an earlier run left behind. */
 export const freshSecret = () => new Uint8Array(randomBytes(32));
 
